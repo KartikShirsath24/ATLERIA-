@@ -1,0 +1,6 @@
+{
+  "name": "ALTERIA 2.0",
+  "description": "AI-powered architectural reconstruction and photorealistic 3D visualization platform that converts 2D floor plans into canonical, furnished multi-floor 3D buildings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

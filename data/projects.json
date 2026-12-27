@@ -1,0 +1,3803 @@
+[
+  {
+    "id": "alteria-test-001",
+    "name": "ALTERIA TEST PROJECT 001",
+    "description": "Two-floor Indian residential house reconstructed from dual-floor plan (Left: Ground Floor, Right: First Floor) with aligned dog-leg staircase, car parking portico, verandahs, balconies, and utility area.",
+    "status": "needs_calibration",
+    "thumbnailUrl": "/src/assets/images/alteria_villa_thumb_1798379035762.jpg",
+    "createdAt": "2026-12-27T13:56:26.895Z",
+    "lastModified": "2026-12-27T13:56:26.895Z",
+    "uploadedPlans": [
+      {
+        "id": "plan-dual-001",
+        "fileName": "dual_floor_indian_residence_plan.jpg",
+        "mimeType": "image/jpeg",
+        "dataUrl": "/src/assets/images/alteria_sample_plan_1798379035521.jpg",
+        "widthPx": 1408,
+        "heightPx": 1056,
+        "fileSizeBytes": 248320,
+        "assignedFloorIds": [
+          "floor-0",
+          "floor-1"
+        ],
+        "floorRegionHint": "left_ground_right_first",
+        "rotationDeg": 0,
+        "brightness": 100,
+        "contrast": 105,
+        "uploadedAt": "2026-12-27T13:56:26.895Z"
+      }
+    ],
+    "building": {
+      "id": "bldg-test-001",
+      "buildingType": "Two-Floor Indian Residence",
+      "architecturalStyle": "Contemporary Indian",
+      "units": "metric",
+      "footprint": {
+        "width": 10.6,
+        "depth": 13.25
+      },
+      "plotDimensions": {
+        "width": 17.5,
+        "depth": 20.5
+      },
+      "floors": [
+        {
+          "id": "floor-0",
+          "name": "Ground Floor",
+          "level": 0,
+          "elevation": 0,
+          "height": 3.1,
+          "slabThickness": 0.22,
+          "rooms": [
+            {
+              "id": "gf-bed1",
+              "floorId": "floor-0",
+              "name": "Bedroom 1",
+              "type": "bedroom",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 0
+                },
+                {
+                  "x": 3.8,
+                  "z": 0
+                },
+                {
+                  "x": 3.8,
+                  "z": 3.6
+                },
+                {
+                  "x": 0,
+                  "z": 3.6
+                }
+              ],
+              "area": 13.68,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-wood-oak",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.89,
+              "source": "detected",
+              "notes": "Ground floor rear-left bedroom; exact dimensions require calibration."
+            },
+            {
+              "id": "gf-toilet2",
+              "floorId": "floor-0",
+              "name": "Common Toilet 2",
+              "type": "toilet",
+              "boundary": [
+                {
+                  "x": 3.8,
+                  "z": 0
+                },
+                {
+                  "x": 5.8,
+                  "z": 0
+                },
+                {
+                  "x": 5.8,
+                  "z": 2.7
+                },
+                {
+                  "x": 3.8,
+                  "z": 2.7
+                }
+              ],
+              "area": 5.4,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-bath",
+              "wallMaterialId": "mat-tile-ceramic",
+              "confidence": 0.82,
+              "source": "detected",
+              "notes": "Shared ground floor toilet with ventilator shaft."
+            },
+            {
+              "id": "gf-kitchen",
+              "floorId": "floor-0",
+              "name": "Kitchen",
+              "type": "kitchen",
+              "boundary": [
+                {
+                  "x": 5.8,
+                  "z": 0
+                },
+                {
+                  "x": 10.6,
+                  "z": 0
+                },
+                {
+                  "x": 10.6,
+                  "z": 3.6
+                },
+                {
+                  "x": 5.8,
+                  "z": 3.6
+                }
+              ],
+              "area": 17.28,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-ceramic",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.91,
+              "source": "detected",
+              "notes": "Modular kitchen connected to rear utility deck."
+            },
+            {
+              "id": "gf-utility",
+              "floorId": "floor-0",
+              "name": "Utility Area",
+              "type": "utility",
+              "boundary": [
+                {
+                  "x": 6.4,
+                  "z": -1.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": -1.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 0
+                },
+                {
+                  "x": 6.4,
+                  "z": 0
+                }
+              ],
+              "area": 6.72,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-slate",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.72,
+              "source": "inferred",
+              "notes": "Rear open utility verandah extending beyond kitchen wall."
+            },
+            {
+              "id": "gf-toilet1",
+              "floorId": "floor-0",
+              "name": "Attached Toilet 1",
+              "type": "toilet",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 3.6
+                },
+                {
+                  "x": 2.2,
+                  "z": 3.6
+                },
+                {
+                  "x": 2.2,
+                  "z": 6.2
+                },
+                {
+                  "x": 0,
+                  "z": 6.2
+                }
+              ],
+              "area": 5.72,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-bath",
+              "wallMaterialId": "mat-tile-ceramic",
+              "confidence": 0.81,
+              "source": "detected",
+              "notes": "Attached bath serving Bedroom 1."
+            },
+            {
+              "id": "gf-living",
+              "floorId": "floor-0",
+              "name": "Living & Dining Hall",
+              "type": "living_dining",
+              "boundary": [
+                {
+                  "x": 2.2,
+                  "z": 3.6
+                },
+                {
+                  "x": 7.4,
+                  "z": 3.6
+                },
+                {
+                  "x": 7.4,
+                  "z": 9.5
+                },
+                {
+                  "x": 3.6,
+                  "z": 9.5
+                },
+                {
+                  "x": 3.6,
+                  "z": 6.2
+                },
+                {
+                  "x": 2.2,
+                  "z": 6.2
+                }
+              ],
+              "area": 26.06,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-marble-ivory",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.92,
+              "source": "detected",
+              "notes": "Central double-zone hall uniting dining and formal seating."
+            },
+            {
+              "id": "gf-stair-room",
+              "floorId": "floor-0",
+              "name": "Staircase Core",
+              "type": "staircase",
+              "boundary": [
+                {
+                  "x": 7.4,
+                  "z": 3.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 3.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 6.800000000000001
+                },
+                {
+                  "x": 7.4,
+                  "z": 6.800000000000001
+                }
+              ],
+              "area": 10.24,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.86,
+              "source": "detected",
+              "notes": "Dog-leg staircase vertically aligned with First Floor core."
+            },
+            {
+              "id": "gf-lounge-ext",
+              "floorId": "floor-0",
+              "name": "Living Alcove",
+              "type": "living",
+              "boundary": [
+                {
+                  "x": 7.4,
+                  "z": 6.8
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 6.8
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 9.5
+                },
+                {
+                  "x": 7.4,
+                  "z": 9.5
+                }
+              ],
+              "area": 8.64,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-marble-ivory",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.76,
+              "source": "inferred",
+              "notes": "Front-right seating lounge overlooking verandah."
+            },
+            {
+              "id": "gf-parking",
+              "floorId": "floor-0",
+              "name": "Car Parking Portico",
+              "type": "parking",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 6.2
+                },
+                {
+                  "x": 3.6,
+                  "z": 6.2
+                },
+                {
+                  "x": 3.6,
+                  "z": 11.4
+                },
+                {
+                  "x": 0,
+                  "z": 11.4
+                }
+              ],
+              "area": 18.72,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-slate",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.88,
+              "source": "detected",
+              "notes": "Covered single-car residential parking bay."
+            },
+            {
+              "id": "gf-verandah",
+              "floorId": "floor-0",
+              "name": "Front Verandah",
+              "type": "verandah",
+              "boundary": [
+                {
+                  "x": 3.6,
+                  "z": 9.5
+                },
+                {
+                  "x": 10.6,
+                  "z": 9.5
+                },
+                {
+                  "x": 10.6,
+                  "z": 11.4
+                },
+                {
+                  "x": 3.6,
+                  "z": 11.4
+                }
+              ],
+              "area": 13.3,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.84,
+              "source": "inferred",
+              "notes": "Elevated entry verandah with welcoming steps."
+            }
+          ],
+          "walls": [
+            {
+              "id": "gf-w-n1",
+              "floorId": "floor-0",
+              "start": {
+                "x": 0,
+                "z": 0
+              },
+              "end": {
+                "x": 10.6,
+                "z": 0
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-w-bed1",
+                "gf-op-v-t2",
+                "gf-op-w-kit",
+                "gf-op-d-util"
+              ],
+              "confidence": 0.9,
+              "source": "detected"
+            },
+            {
+              "id": "gf-w-w1",
+              "floorId": "floor-0",
+              "start": {
+                "x": 0,
+                "z": 0
+              },
+              "end": {
+                "x": 0,
+                "z": 6.2
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-w-bed1w",
+                "gf-op-v-t1"
+              ],
+              "confidence": 0.9,
+              "source": "detected"
+            },
+            {
+              "id": "gf-w-e1",
+              "floorId": "floor-0",
+              "start": {
+                "x": 10.6,
+                "z": 0
+              },
+              "end": {
+                "x": 10.6,
+                "z": 9.5
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-w-kit-e",
+                "gf-op-w-stair-e",
+                "gf-op-w-lounge-e"
+              ],
+              "confidence": 0.89,
+              "source": "detected"
+            },
+            {
+              "id": "gf-w-s-main",
+              "floorId": "floor-0",
+              "start": {
+                "x": 3.6,
+                "z": 9.5
+              },
+              "end": {
+                "x": 10.6,
+                "z": 9.5
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-d-main",
+                "gf-op-sd-front"
+              ],
+              "confidence": 0.87,
+              "source": "detected"
+            },
+            {
+              "id": "gf-w-park-w",
+              "floorId": "floor-0",
+              "start": {
+                "x": 0,
+                "z": 6.2
+              },
+              "end": {
+                "x": 0,
+                "z": 11.4
+              },
+              "thickness": 0.23,
+              "height": 1.15,
+              "isExternal": true,
+              "materialId": "mat-stone-slate",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.65,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-w-park-e",
+              "floorId": "floor-0",
+              "start": {
+                "x": 3.6,
+                "z": 6.2
+              },
+              "end": {
+                "x": 3.6,
+                "z": 9.5
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.76,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-w-park-n",
+              "floorId": "floor-0",
+              "start": {
+                "x": 0,
+                "z": 6.2
+              },
+              "end": {
+                "x": 3.6,
+                "z": 6.2
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.85,
+              "source": "detected"
+            },
+            {
+              "id": "gf-w-util-n",
+              "floorId": "floor-0",
+              "start": {
+                "x": 6.4,
+                "z": -1.6
+              },
+              "end": {
+                "x": 10.6,
+                "z": -1.6
+              },
+              "thickness": 0.23,
+              "height": 1.1,
+              "isExternal": true,
+              "materialId": "mat-stone-slate",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.6,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-w-util-e",
+              "floorId": "floor-0",
+              "start": {
+                "x": 10.6,
+                "z": -1.6
+              },
+              "end": {
+                "x": 10.6,
+                "z": 0
+              },
+              "thickness": 0.23,
+              "height": 1.1,
+              "isExternal": true,
+              "materialId": "mat-stone-slate",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.6,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-w-util-w",
+              "floorId": "floor-0",
+              "start": {
+                "x": 6.4,
+                "z": -1.6
+              },
+              "end": {
+                "x": 6.4,
+                "z": 0
+              },
+              "thickness": 0.23,
+              "height": 1.1,
+              "isExternal": true,
+              "materialId": "mat-stone-slate",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.6,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-wi-bed1-s",
+              "floorId": "floor-0",
+              "start": {
+                "x": 0,
+                "z": 3.6
+              },
+              "end": {
+                "x": 3.8,
+                "z": 3.6
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-d-bed1",
+                "gf-op-d-t1"
+              ],
+              "confidence": 0.85,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-bed1-e",
+              "floorId": "floor-0",
+              "start": {
+                "x": 3.8,
+                "z": 0
+              },
+              "end": {
+                "x": 3.8,
+                "z": 3.6
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.85,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-t2-s",
+              "floorId": "floor-0",
+              "start": {
+                "x": 3.8,
+                "z": 2.7
+              },
+              "end": {
+                "x": 5.8,
+                "z": 2.7
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-d-t2"
+              ],
+              "confidence": 0.8,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-kit-w",
+              "floorId": "floor-0",
+              "start": {
+                "x": 5.8,
+                "z": 0
+              },
+              "end": {
+                "x": 5.8,
+                "z": 3.6
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.87,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-kit-s",
+              "floorId": "floor-0",
+              "start": {
+                "x": 5.8,
+                "z": 3.6
+              },
+              "end": {
+                "x": 10.6,
+                "z": 3.6
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "gf-op-arch-kit"
+              ],
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-t1-e",
+              "floorId": "floor-0",
+              "start": {
+                "x": 2.2,
+                "z": 3.6
+              },
+              "end": {
+                "x": 2.2,
+                "z": 6.2
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.82,
+              "source": "detected"
+            },
+            {
+              "id": "gf-wi-stair-s",
+              "floorId": "floor-0",
+              "start": {
+                "x": 7.4,
+                "z": 6.8
+              },
+              "end": {
+                "x": 10.6,
+                "z": 6.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.72,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-wi-stair-w",
+              "floorId": "floor-0",
+              "start": {
+                "x": 7.4,
+                "z": 3.6
+              },
+              "end": {
+                "x": 7.4,
+                "z": 4.9
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.7,
+              "source": "inferred"
+            }
+          ],
+          "openings": [
+            {
+              "id": "gf-op-w-bed1",
+              "floorId": "floor-0",
+              "wallId": "gf-w-n1",
+              "type": "window",
+              "offsetAlongWall": 1.85,
+              "width": 1.5,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.86,
+              "source": "detected",
+              "label": "Bedroom 1 Window"
+            },
+            {
+              "id": "gf-op-v-t2",
+              "floorId": "floor-0",
+              "wallId": "gf-w-n1",
+              "type": "vent",
+              "offsetAlongWall": 4.8,
+              "width": 0.75,
+              "height": 0.55,
+              "sillHeight": 1.95,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.68,
+              "source": "inferred",
+              "label": "Toilet 2 Vent"
+            },
+            {
+              "id": "gf-op-w-kit",
+              "floorId": "floor-0",
+              "wallId": "gf-w-n1",
+              "type": "window",
+              "offsetAlongWall": 7.35,
+              "width": 1.25,
+              "height": 1.1,
+              "sillHeight": 1.1,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.88,
+              "source": "detected",
+              "label": "Kitchen Window"
+            },
+            {
+              "id": "gf-op-d-util",
+              "floorId": "floor-0",
+              "wallId": "gf-w-n1",
+              "type": "door",
+              "offsetAlongWall": 9.45,
+              "width": 0.95,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "outward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.74,
+              "source": "inferred",
+              "label": "Utility Door"
+            },
+            {
+              "id": "gf-op-w-bed1w",
+              "floorId": "floor-0",
+              "wallId": "gf-w-w1",
+              "type": "window",
+              "offsetAlongWall": 1.8,
+              "width": 1.3,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.82,
+              "source": "detected",
+              "label": "Bedroom 1 West Window"
+            },
+            {
+              "id": "gf-op-v-t1",
+              "floorId": "floor-0",
+              "wallId": "gf-w-w1",
+              "type": "vent",
+              "offsetAlongWall": 4.9,
+              "width": 0.75,
+              "height": 0.55,
+              "sillHeight": 1.95,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.65,
+              "source": "inferred",
+              "label": "Toilet 1 Vent"
+            },
+            {
+              "id": "gf-op-w-kit-e",
+              "floorId": "floor-0",
+              "wallId": "gf-w-e1",
+              "type": "window",
+              "offsetAlongWall": 1.8,
+              "width": 1.2,
+              "height": 1.1,
+              "sillHeight": 1.1,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.8,
+              "source": "detected",
+              "label": "Kitchen East Window"
+            },
+            {
+              "id": "gf-op-w-stair-e",
+              "floorId": "floor-0",
+              "wallId": "gf-w-e1",
+              "type": "window",
+              "offsetAlongWall": 5.2,
+              "width": 1.2,
+              "height": 2.1,
+              "sillHeight": 0.45,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.74,
+              "source": "inferred",
+              "label": "Staircase Tall Glazing"
+            },
+            {
+              "id": "gf-op-w-lounge-e",
+              "floorId": "floor-0",
+              "wallId": "gf-w-e1",
+              "type": "window",
+              "offsetAlongWall": 8.1,
+              "width": 1.6,
+              "height": 1.45,
+              "sillHeight": 0.85,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.84,
+              "source": "detected",
+              "label": "Living East Window"
+            },
+            {
+              "id": "gf-op-d-main",
+              "floorId": "floor-0",
+              "wallId": "gf-w-s-main",
+              "type": "door",
+              "offsetAlongWall": 1.35,
+              "width": 1.2,
+              "height": 2.25,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.92,
+              "source": "detected",
+              "label": "Main Teak Entry Door"
+            },
+            {
+              "id": "gf-op-sd-front",
+              "floorId": "floor-0",
+              "wallId": "gf-w-s-main",
+              "type": "sliding_door",
+              "offsetAlongWall": 4.65,
+              "width": 2.8,
+              "height": 2.25,
+              "sillHeight": 0,
+              "direction": "sliding",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.78,
+              "source": "inferred",
+              "label": "Verandah Sliding Glass"
+            },
+            {
+              "id": "gf-op-d-bed1",
+              "floorId": "floor-0",
+              "wallId": "gf-wi-bed1-s",
+              "type": "door",
+              "offsetAlongWall": 3.05,
+              "width": 0.92,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_left",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.85,
+              "source": "detected",
+              "label": "Bedroom 1 Door"
+            },
+            {
+              "id": "gf-op-d-t1",
+              "floorId": "floor-0",
+              "wallId": "gf-wi-bed1-s",
+              "type": "door",
+              "offsetAlongWall": 1.1,
+              "width": 0.78,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.75,
+              "source": "inferred",
+              "label": "Attached Toilet 1 Door"
+            },
+            {
+              "id": "gf-op-d-t2",
+              "floorId": "floor-0",
+              "wallId": "gf-wi-t2-s",
+              "type": "door",
+              "offsetAlongWall": 0.95,
+              "width": 0.78,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.75,
+              "source": "inferred",
+              "label": "Common Toilet 2 Door"
+            },
+            {
+              "id": "gf-op-arch-kit",
+              "floorId": "floor-0",
+              "wallId": "gf-wi-kit-s",
+              "type": "archway",
+              "offsetAlongWall": 0.85,
+              "width": 1.25,
+              "height": 2.2,
+              "sillHeight": 0,
+              "direction": "none",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.72,
+              "source": "inferred",
+              "label": "Kitchen Entry Opening"
+            }
+          ],
+          "staircases": [
+            {
+              "id": "gf-stair-main",
+              "floorId": "floor-0",
+              "targetFloorId": "floor-1",
+              "position": {
+                "x": 7.55,
+                "z": 3.78
+              },
+              "width": 2.85,
+              "length": 2.85,
+              "rotation": 0,
+              "riserHeight": 0.184,
+              "treadDepth": 0.25,
+              "stepsCount": 18,
+              "style": "dog_leg",
+              "materialId": "mat-granite-charcoal",
+              "railingMaterialId": "mat-metal-bronze",
+              "confidence": 0.87,
+              "source": "detected",
+              "alignedStairId": "ff-stair-main"
+            }
+          ],
+          "columns": [
+            {
+              "id": "gf-c1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 0,
+                "z": 0
+              },
+              "width": 0.28,
+              "depth": 0.28,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "gf-c2",
+              "floorId": "floor-0",
+              "position": {
+                "x": 3.8,
+                "z": 0
+              },
+              "width": 0.28,
+              "depth": 0.28,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.84,
+              "source": "detected"
+            },
+            {
+              "id": "gf-c3",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.6,
+                "z": 0
+              },
+              "width": 0.28,
+              "depth": 0.28,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "gf-c4",
+              "floorId": "floor-0",
+              "position": {
+                "x": 0,
+                "z": 6.2
+              },
+              "width": 0.28,
+              "depth": 0.28,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.82,
+              "source": "detected"
+            },
+            {
+              "id": "gf-c5",
+              "floorId": "floor-0",
+              "position": {
+                "x": 0,
+                "z": 11.4
+              },
+              "width": 0.34,
+              "depth": 0.34,
+              "height": 3.1,
+              "materialId": "mat-stone-slate",
+              "confidence": 0.8,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-c6",
+              "floorId": "floor-0",
+              "position": {
+                "x": 3.6,
+                "z": 11.4
+              },
+              "width": 0.34,
+              "depth": 0.34,
+              "height": 3.1,
+              "materialId": "mat-stone-slate",
+              "confidence": 0.8,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-c7",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.6,
+                "z": 11.4
+              },
+              "width": 0.32,
+              "depth": 0.32,
+              "height": 3.1,
+              "materialId": "mat-stone-slate",
+              "confidence": 0.78,
+              "source": "inferred"
+            },
+            {
+              "id": "gf-c8",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.6,
+                "z": 6.8
+              },
+              "width": 0.28,
+              "depth": 0.28,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.84,
+              "source": "detected"
+            }
+          ],
+          "furniture": [
+            {
+              "id": "furn-gf-bed1-asset-bed-king-0",
+              "assetId": "asset-bed-king",
+              "name": "Upholstered King Bed",
+              "category": "bed",
+              "roomId": "gf-bed1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 1.8,
+                "z": 1.28
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 2.15,
+                "height": 1.1
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#d9d3c9",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-bed1-asset-nightstand-1",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "gf-bed1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 0.485,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-bed1-asset-nightstand-2",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "gf-bed1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 3.115,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-bed1-asset-wardrobe-sliding-3",
+              "assetId": "asset-wardrobe-sliding",
+              "name": "Full-Height Wardrobe",
+              "category": "wardrobe",
+              "roomId": "gf-bed1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 3.32,
+                "z": 2.45
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.8,
+                "depth": 0.6,
+                "height": 2.2
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-bed1-asset-rug-large-4",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "gf-bed1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 1.9,
+                "z": 2
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-toilet2-asset-toilet-0",
+              "assetId": "asset-toilet",
+              "name": "Wall-Hung WC & Cistern",
+              "category": "toilet",
+              "roomId": "gf-toilet2",
+              "floorId": "floor-0",
+              "position": {
+                "x": 4.22,
+                "z": 0.52
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.44,
+                "depth": 0.66,
+                "height": 0.82
+              },
+              "primaryMaterialId": "mat-paint-warm-white",
+              "accentColor": "#b8ced6",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-kitchen-asset-kitchen-counter-0",
+              "assetId": "asset-kitchen-counter",
+              "name": "Modular Kitchen Counter & Sink",
+              "category": "kitchen_counter",
+              "roomId": "gf-kitchen",
+              "floorId": "floor-0",
+              "position": {
+                "x": 8.2,
+                "z": 0.52
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.8,
+                "depth": 0.65,
+                "height": 0.92
+              },
+              "primaryMaterialId": "mat-granite-charcoal",
+              "accentColor": "#7a5233",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-kitchen-asset-kitchen-stove-1",
+              "assetId": "asset-kitchen-stove",
+              "name": "Hob & Built-in Oven Unit",
+              "category": "stove",
+              "roomId": "gf-kitchen",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.08,
+                "z": 1.55
+              },
+              "rotation": -1.5708,
+              "dimensions": {
+                "width": 0.9,
+                "depth": 0.65,
+                "height": 0.92
+              },
+              "primaryMaterialId": "mat-metal-bronze",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-kitchen-asset-fridge-2",
+              "assetId": "asset-fridge",
+              "name": "Double-Door Refrigerator",
+              "category": "refrigerator",
+              "roomId": "gf-kitchen",
+              "floorId": "floor-0",
+              "position": {
+                "x": 6.4,
+                "z": 2.98
+              },
+              "rotation": 3.1416,
+              "dimensions": {
+                "width": 0.85,
+                "depth": 0.72,
+                "height": 1.82
+              },
+              "primaryMaterialId": "mat-metal-bronze",
+              "accentColor": "#b5b8bc",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-utility-asset-planter-0",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "gf-utility",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.18,
+                "z": -0.8
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-toilet1-asset-toilet-0",
+              "assetId": "asset-toilet",
+              "name": "Wall-Hung WC & Cistern",
+              "category": "toilet",
+              "roomId": "gf-toilet1",
+              "floorId": "floor-0",
+              "position": {
+                "x": 0.42,
+                "z": 4.12
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.44,
+                "depth": 0.66,
+                "height": 0.82
+              },
+              "primaryMaterialId": "mat-paint-warm-white",
+              "accentColor": "#b8ced6",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-living-asset-dining-6-0",
+              "assetId": "asset-dining-6",
+              "name": "6-Seater Dining Table Set",
+              "category": "dining_table",
+              "roomId": "gf-living",
+              "floorId": "floor-0",
+              "position": {
+                "x": 4.956,
+                "z": 4.9
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 1.35,
+                "height": 0.78
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#484d55",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-living-asset-rug-large-1",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "gf-living",
+              "floorId": "floor-0",
+              "position": {
+                "x": 5.6,
+                "z": 7.95
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-living-asset-tv-unit-2",
+              "assetId": "asset-tv-unit",
+              "name": "Fluted Media Console & TV",
+              "category": "tv_unit",
+              "roomId": "gf-living",
+              "floorId": "floor-0",
+              "position": {
+                "x": 4.02,
+                "z": 7.95
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 2,
+                "depth": 0.42,
+                "height": 1.35
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#1a1c20",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-living-asset-coffee-table-3",
+              "assetId": "asset-coffee-table",
+              "name": "Travertine Coffee Table",
+              "category": "coffee_table",
+              "roomId": "gf-living",
+              "floorId": "floor-0",
+              "position": {
+                "x": 5.45,
+                "z": 7.95
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.25,
+                "depth": 0.7,
+                "height": 0.38
+              },
+              "primaryMaterialId": "mat-stone-travertine",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-living-asset-sofa-3seat-4",
+              "assetId": "asset-sofa-3seat",
+              "name": "Architectural 3-Seater Sofa",
+              "category": "sofa",
+              "roomId": "gf-living",
+              "floorId": "floor-0",
+              "position": {
+                "x": 6.68,
+                "z": 7.95
+              },
+              "rotation": -1.5708,
+              "dimensions": {
+                "width": 2.3,
+                "depth": 0.92,
+                "height": 0.8
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#5c554c",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-lounge-ext-asset-rug-large-0",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "gf-lounge-ext",
+              "floorId": "floor-0",
+              "position": {
+                "x": 9,
+                "z": 8.15
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-lounge-ext-asset-sofa-3seat-1",
+              "assetId": "asset-sofa-3seat",
+              "name": "Architectural 3-Seater Sofa",
+              "category": "sofa",
+              "roomId": "gf-lounge-ext",
+              "floorId": "floor-0",
+              "position": {
+                "x": 9,
+                "z": 8.65
+              },
+              "rotation": 3.1416,
+              "dimensions": {
+                "width": 2.3,
+                "depth": 0.92,
+                "height": 0.8
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#5c554c",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-lounge-ext-asset-tv-unit-2",
+              "assetId": "asset-tv-unit",
+              "name": "Fluted Media Console & TV",
+              "category": "tv_unit",
+              "roomId": "gf-lounge-ext",
+              "floorId": "floor-0",
+              "position": {
+                "x": 9,
+                "z": 7.22
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2,
+                "depth": 0.42,
+                "height": 1.35
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#1a1c20",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-parking-asset-car-suv-0",
+              "assetId": "asset-car-suv",
+              "name": "Parked SUV Silhouette",
+              "category": "car",
+              "roomId": "gf-parking",
+              "floorId": "floor-0",
+              "position": {
+                "x": 1.8,
+                "z": 9.05
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.85,
+                "depth": 4.15,
+                "height": 1.62
+              },
+              "primaryMaterialId": "mat-paint-greige",
+              "accentColor": "#1f2329",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-verandah-asset-outdoor-chair-0",
+              "assetId": "asset-outdoor-chair",
+              "name": "Teak Balcony Lounge Pair",
+              "category": "outdoor_chair",
+              "roomId": "gf-verandah",
+              "floorId": "floor-0",
+              "position": {
+                "x": 7.1,
+                "z": 10.45
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.5,
+                "depth": 0.75,
+                "height": 0.78
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c8c0b3",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-verandah-asset-planter-1",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "gf-verandah",
+              "floorId": "floor-0",
+              "position": {
+                "x": 4.02,
+                "z": 10.45
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-gf-verandah-asset-planter-2",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "gf-verandah",
+              "floorId": "floor-0",
+              "position": {
+                "x": 10.18,
+                "z": 10.45
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            }
+          ],
+          "source": "detected"
+        },
+        {
+          "id": "floor-1",
+          "name": "First Floor",
+          "level": 1,
+          "elevation": 3.32,
+          "height": 3.1,
+          "slabThickness": 0.22,
+          "rooms": [
+            {
+              "id": "ff-bal-r1",
+              "floorId": "floor-1",
+              "name": "Rear Balcony 1",
+              "type": "balcony",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": -1.25
+                },
+                {
+                  "x": 4.1,
+                  "z": -1.25
+                },
+                {
+                  "x": 4.1,
+                  "z": 0
+                },
+                {
+                  "x": 0,
+                  "z": 0
+                }
+              ],
+              "area": 5.13,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.8,
+              "source": "detected",
+              "notes": "Rear cantilevered balcony serving Master Bedroom."
+            },
+            {
+              "id": "ff-bal-r2",
+              "floorId": "floor-1",
+              "name": "Rear Balcony 2",
+              "type": "balcony",
+              "boundary": [
+                {
+                  "x": 6.5,
+                  "z": -1.25
+                },
+                {
+                  "x": 10.6,
+                  "z": -1.25
+                },
+                {
+                  "x": 10.6,
+                  "z": 0
+                },
+                {
+                  "x": 6.5,
+                  "z": 0
+                }
+              ],
+              "area": 5.13,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.8,
+              "source": "detected",
+              "notes": "Rear cantilevered balcony serving Bedroom 3."
+            },
+            {
+              "id": "ff-master",
+              "floorId": "floor-1",
+              "name": "Master Bedroom",
+              "type": "bedroom",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 0
+                },
+                {
+                  "x": 4.2,
+                  "z": 0
+                },
+                {
+                  "x": 4.2,
+                  "z": 3.8
+                },
+                {
+                  "x": 0,
+                  "z": 3.8
+                }
+              ],
+              "area": 15.96,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-wood-oak",
+              "wallMaterialId": "mat-paint-sage",
+              "confidence": 0.91,
+              "source": "detected",
+              "notes": "Primary suite with balcony access and attached bath."
+            },
+            {
+              "id": "ff-toilet3",
+              "floorId": "floor-1",
+              "name": "Attached Toilet 3",
+              "type": "toilet",
+              "boundary": [
+                {
+                  "x": 4.2,
+                  "z": 0
+                },
+                {
+                  "x": 6.4,
+                  "z": 0
+                },
+                {
+                  "x": 6.4,
+                  "z": 2.8
+                },
+                {
+                  "x": 4.2,
+                  "z": 2.8
+                }
+              ],
+              "area": 6.16,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-bath",
+              "wallMaterialId": "mat-tile-ceramic",
+              "confidence": 0.84,
+              "source": "detected",
+              "notes": "Master suite attached bathroom."
+            },
+            {
+              "id": "ff-bed3",
+              "floorId": "floor-1",
+              "name": "Bedroom 3",
+              "type": "bedroom",
+              "boundary": [
+                {
+                  "x": 6.4,
+                  "z": 0
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 0
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 3.8
+                },
+                {
+                  "x": 6.4,
+                  "z": 3.8
+                }
+              ],
+              "area": 15.96,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-wood-oak",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.89,
+              "source": "detected",
+              "notes": "Rear-right bedroom with attached balcony."
+            },
+            {
+              "id": "ff-toilet-common",
+              "floorId": "floor-1",
+              "name": "Common Toilet 4",
+              "type": "toilet",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 3.8
+                },
+                {
+                  "x": 2.2,
+                  "z": 3.8
+                },
+                {
+                  "x": 2.2,
+                  "z": 6.699999999999999
+                },
+                {
+                  "x": 0,
+                  "z": 6.699999999999999
+                }
+              ],
+              "area": 6.38,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-bath",
+              "wallMaterialId": "mat-tile-ceramic",
+              "confidence": 0.78,
+              "source": "inferred",
+              "notes": "Common upper-level toilet near family lounge."
+            },
+            {
+              "id": "ff-lounge",
+              "floorId": "floor-1",
+              "name": "Family Lounge",
+              "type": "lounge",
+              "boundary": [
+                {
+                  "x": 2.2,
+                  "z": 3.8
+                },
+                {
+                  "x": 7.4,
+                  "z": 3.8
+                },
+                {
+                  "x": 7.4,
+                  "z": 7
+                },
+                {
+                  "x": 2.2,
+                  "z": 7
+                }
+              ],
+              "area": 16.64,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-marble-ivory",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.9,
+              "source": "detected",
+              "notes": "Central upstairs family lounge connected to staircase landing."
+            },
+            {
+              "id": "ff-stair-room",
+              "floorId": "floor-1",
+              "name": "Staircase Landing",
+              "type": "staircase",
+              "boundary": [
+                {
+                  "x": 7.4,
+                  "z": 3.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 3.6
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 6.800000000000001
+                },
+                {
+                  "x": 7.4,
+                  "z": 6.800000000000001
+                }
+              ],
+              "area": 10.24,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.88,
+              "source": "detected",
+              "notes": "Aligned directly above Ground Floor staircase core."
+            },
+            {
+              "id": "ff-bed4",
+              "floorId": "floor-1",
+              "name": "Bedroom 4",
+              "type": "bedroom",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 6.7
+                },
+                {
+                  "x": 4.2,
+                  "z": 6.7
+                },
+                {
+                  "x": 4.2,
+                  "z": 10.3
+                },
+                {
+                  "x": 0,
+                  "z": 10.3
+                }
+              ],
+              "area": 15.12,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-wood-oak",
+              "wallMaterialId": "mat-paint-ivory-int",
+              "confidence": 0.86,
+              "source": "detected",
+              "notes": "Front-left bedroom overlooking main street elevation."
+            },
+            {
+              "id": "ff-toilet5",
+              "floorId": "floor-1",
+              "name": "Common Toilet 5",
+              "type": "toilet",
+              "boundary": [
+                {
+                  "x": 4.2,
+                  "z": 7
+                },
+                {
+                  "x": 6.4,
+                  "z": 7
+                },
+                {
+                  "x": 6.4,
+                  "z": 10.3
+                },
+                {
+                  "x": 4.2,
+                  "z": 10.3
+                }
+              ],
+              "area": 7.26,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-tile-bath",
+              "wallMaterialId": "mat-tile-ceramic",
+              "confidence": 0.75,
+              "source": "inferred",
+              "notes": "Front common bath serving Bedrooms 4 & 5."
+            },
+            {
+              "id": "ff-bed5",
+              "floorId": "floor-1",
+              "name": "Bedroom 5",
+              "type": "bedroom",
+              "boundary": [
+                {
+                  "x": 6.4,
+                  "z": 6.8
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 6.8
+                },
+                {
+                  "x": 10.600000000000001,
+                  "z": 10.3
+                },
+                {
+                  "x": 6.4,
+                  "z": 10.3
+                }
+              ],
+              "area": 14.7,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-wood-oak",
+              "wallMaterialId": "mat-paint-terracotta",
+              "confidence": 0.85,
+              "source": "detected",
+              "notes": "Front-right bedroom with warm terracotta feature wall."
+            },
+            {
+              "id": "ff-bal-front",
+              "floorId": "floor-1",
+              "name": "Front Panoramic Balcony",
+              "type": "balcony",
+              "boundary": [
+                {
+                  "x": 0,
+                  "z": 10.3
+                },
+                {
+                  "x": 10.6,
+                  "z": 10.3
+                },
+                {
+                  "x": 10.6,
+                  "z": 11.65
+                },
+                {
+                  "x": 0,
+                  "z": 11.65
+                }
+              ],
+              "area": 14.31,
+              "height": 3.1,
+              "connectedRooms": [],
+              "floorMaterialId": "mat-stone-travertine",
+              "wallMaterialId": "mat-paint-warm-white",
+              "confidence": 0.88,
+              "source": "detected",
+              "notes": "Continuous upper-level front balcony spanning facade."
+            }
+          ],
+          "walls": [
+            {
+              "id": "ff-w-n1",
+              "floorId": "floor-1",
+              "start": {
+                "x": 0,
+                "z": 0
+              },
+              "end": {
+                "x": 10.6,
+                "z": 0
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-sd-master",
+                "ff-op-v-t3",
+                "ff-op-sd-bed3"
+              ],
+              "confidence": 0.9,
+              "source": "detected"
+            },
+            {
+              "id": "ff-w-w1",
+              "floorId": "floor-1",
+              "start": {
+                "x": 0,
+                "z": 0
+              },
+              "end": {
+                "x": 0,
+                "z": 10.3
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-w-masterw",
+                "ff-op-v-tc",
+                "ff-op-w-bed4w"
+              ],
+              "confidence": 0.9,
+              "source": "detected"
+            },
+            {
+              "id": "ff-w-e1",
+              "floorId": "floor-1",
+              "start": {
+                "x": 10.6,
+                "z": 0
+              },
+              "end": {
+                "x": 10.6,
+                "z": 10.3
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-w-bed3e",
+                "ff-op-w-staire",
+                "ff-op-w-bed5e"
+              ],
+              "confidence": 0.89,
+              "source": "detected"
+            },
+            {
+              "id": "ff-w-s1",
+              "floorId": "floor-1",
+              "start": {
+                "x": 0,
+                "z": 10.3
+              },
+              "end": {
+                "x": 10.6,
+                "z": 10.3
+              },
+              "thickness": 0.23,
+              "height": 3.1,
+              "isExternal": true,
+              "materialId": "mat-paint-warm-white",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-sd-bed4",
+                "ff-op-v-t5",
+                "ff-op-sd-bed5"
+              ],
+              "confidence": 0.9,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-m-e",
+              "floorId": "floor-1",
+              "start": {
+                "x": 4.2,
+                "z": 0
+              },
+              "end": {
+                "x": 4.2,
+                "z": 3.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.85,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-b3-w",
+              "floorId": "floor-1",
+              "start": {
+                "x": 6.4,
+                "z": 0
+              },
+              "end": {
+                "x": 6.4,
+                "z": 3.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.85,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-t3-s",
+              "floorId": "floor-1",
+              "start": {
+                "x": 4.2,
+                "z": 2.8
+              },
+              "end": {
+                "x": 6.4,
+                "z": 2.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-t3"
+              ],
+              "confidence": 0.8,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-rear-s",
+              "floorId": "floor-1",
+              "start": {
+                "x": 0,
+                "z": 3.8
+              },
+              "end": {
+                "x": 10.6,
+                "z": 3.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-master",
+                "ff-op-d-bed3"
+              ],
+              "confidence": 0.87,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-tc-e",
+              "floorId": "floor-1",
+              "start": {
+                "x": 2.2,
+                "z": 3.8
+              },
+              "end": {
+                "x": 2.2,
+                "z": 6.7
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-tc"
+              ],
+              "confidence": 0.75,
+              "source": "inferred"
+            },
+            {
+              "id": "ff-wi-b4-n",
+              "floorId": "floor-1",
+              "start": {
+                "x": 0,
+                "z": 6.7
+              },
+              "end": {
+                "x": 4.2,
+                "z": 6.7
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-bed4"
+              ],
+              "confidence": 0.84,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-b4-e",
+              "floorId": "floor-1",
+              "start": {
+                "x": 4.2,
+                "z": 6.7
+              },
+              "end": {
+                "x": 4.2,
+                "z": 10.3
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.84,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-b5-w",
+              "floorId": "floor-1",
+              "start": {
+                "x": 6.4,
+                "z": 6.8
+              },
+              "end": {
+                "x": 6.4,
+                "z": 10.3
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.84,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-b5-n",
+              "floorId": "floor-1",
+              "start": {
+                "x": 6.4,
+                "z": 6.8
+              },
+              "end": {
+                "x": 10.6,
+                "z": 6.8
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-bed5"
+              ],
+              "confidence": 0.84,
+              "source": "detected"
+            },
+            {
+              "id": "ff-wi-t5-n",
+              "floorId": "floor-1",
+              "start": {
+                "x": 4.2,
+                "z": 7
+              },
+              "end": {
+                "x": 6.4,
+                "z": 7
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [
+                "ff-op-d-t5"
+              ],
+              "confidence": 0.74,
+              "source": "inferred"
+            },
+            {
+              "id": "ff-wi-stair-w",
+              "floorId": "floor-1",
+              "start": {
+                "x": 7.4,
+                "z": 3.8
+              },
+              "end": {
+                "x": 7.4,
+                "z": 5.1
+              },
+              "thickness": 0.14,
+              "height": 3.1,
+              "isExternal": false,
+              "materialId": "mat-paint-ivory-int",
+              "interiorMaterialId": "mat-paint-ivory-int",
+              "openingIds": [],
+              "confidence": 0.7,
+              "source": "inferred"
+            }
+          ],
+          "openings": [
+            {
+              "id": "ff-op-sd-master",
+              "floorId": "floor-1",
+              "wallId": "ff-w-n1",
+              "type": "sliding_door",
+              "offsetAlongWall": 2,
+              "width": 1.9,
+              "height": 2.2,
+              "sillHeight": 0,
+              "direction": "sliding",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.86,
+              "source": "detected",
+              "label": "Master Rear Balcony Slider"
+            },
+            {
+              "id": "ff-op-v-t3",
+              "floorId": "floor-1",
+              "wallId": "ff-w-n1",
+              "type": "vent",
+              "offsetAlongWall": 5.3,
+              "width": 0.75,
+              "height": 0.55,
+              "sillHeight": 1.95,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.68,
+              "source": "inferred",
+              "label": "Toilet 3 Vent"
+            },
+            {
+              "id": "ff-op-sd-bed3",
+              "floorId": "floor-1",
+              "wallId": "ff-w-n1",
+              "type": "sliding_door",
+              "offsetAlongWall": 8.45,
+              "width": 1.9,
+              "height": 2.2,
+              "sillHeight": 0,
+              "direction": "sliding",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.86,
+              "source": "detected",
+              "label": "Bedroom 3 Rear Balcony Slider"
+            },
+            {
+              "id": "ff-op-w-masterw",
+              "floorId": "floor-1",
+              "wallId": "ff-w-w1",
+              "type": "window",
+              "offsetAlongWall": 1.9,
+              "width": 1.45,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.82,
+              "source": "detected",
+              "label": "Master West Window"
+            },
+            {
+              "id": "ff-op-v-tc",
+              "floorId": "floor-1",
+              "wallId": "ff-w-w1",
+              "type": "vent",
+              "offsetAlongWall": 5.2,
+              "width": 0.75,
+              "height": 0.55,
+              "sillHeight": 1.95,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.64,
+              "source": "inferred",
+              "label": "Toilet 4 Vent"
+            },
+            {
+              "id": "ff-op-w-bed4w",
+              "floorId": "floor-1",
+              "wallId": "ff-w-w1",
+              "type": "window",
+              "offsetAlongWall": 8.5,
+              "width": 1.4,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.82,
+              "source": "detected",
+              "label": "Bedroom 4 West Window"
+            },
+            {
+              "id": "ff-op-w-bed3e",
+              "floorId": "floor-1",
+              "wallId": "ff-w-e1",
+              "type": "window",
+              "offsetAlongWall": 1.9,
+              "width": 1.45,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.82,
+              "source": "detected",
+              "label": "Bedroom 3 East Window"
+            },
+            {
+              "id": "ff-op-w-staire",
+              "floorId": "floor-1",
+              "wallId": "ff-w-e1",
+              "type": "window",
+              "offsetAlongWall": 5.3,
+              "width": 1.25,
+              "height": 2.1,
+              "sillHeight": 0.45,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.75,
+              "source": "inferred",
+              "label": "Staircase Upper Glazing"
+            },
+            {
+              "id": "ff-op-w-bed5e",
+              "floorId": "floor-1",
+              "wallId": "ff-w-e1",
+              "type": "window",
+              "offsetAlongWall": 8.5,
+              "width": 1.4,
+              "height": 1.35,
+              "sillHeight": 0.9,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.82,
+              "source": "detected",
+              "label": "Bedroom 5 East Window"
+            },
+            {
+              "id": "ff-op-sd-bed4",
+              "floorId": "floor-1",
+              "wallId": "ff-w-s1",
+              "type": "sliding_door",
+              "offsetAlongWall": 2.05,
+              "width": 2.2,
+              "height": 2.25,
+              "sillHeight": 0,
+              "direction": "sliding",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.9,
+              "source": "detected",
+              "label": "Bedroom 4 Balcony Slider"
+            },
+            {
+              "id": "ff-op-v-t5",
+              "floorId": "floor-1",
+              "wallId": "ff-w-s1",
+              "type": "vent",
+              "offsetAlongWall": 5.3,
+              "width": 0.8,
+              "height": 0.55,
+              "sillHeight": 1.95,
+              "direction": "fixed",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.66,
+              "source": "inferred",
+              "label": "Toilet 5 Vent"
+            },
+            {
+              "id": "ff-op-sd-bed5",
+              "floorId": "floor-1",
+              "wallId": "ff-w-s1",
+              "type": "sliding_door",
+              "offsetAlongWall": 8.45,
+              "width": 2.2,
+              "height": 2.25,
+              "sillHeight": 0,
+              "direction": "sliding",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.9,
+              "source": "detected",
+              "label": "Bedroom 5 Balcony Slider"
+            },
+            {
+              "id": "ff-op-d-master",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-rear-s",
+              "type": "door",
+              "offsetAlongWall": 3.45,
+              "width": 0.92,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_left",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.86,
+              "source": "detected",
+              "label": "Master Bedroom Door"
+            },
+            {
+              "id": "ff-op-d-bed3",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-rear-s",
+              "type": "door",
+              "offsetAlongWall": 7.05,
+              "width": 0.92,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.86,
+              "source": "detected",
+              "label": "Bedroom 3 Door"
+            },
+            {
+              "id": "ff-op-d-bed4",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-b4-n",
+              "type": "door",
+              "offsetAlongWall": 3.35,
+              "width": 0.92,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.84,
+              "source": "detected",
+              "label": "Bedroom 4 Door"
+            },
+            {
+              "id": "ff-op-d-bed5",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-b5-n",
+              "type": "door",
+              "offsetAlongWall": 0.8,
+              "width": 0.92,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_left",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.84,
+              "source": "detected",
+              "label": "Bedroom 5 Door"
+            },
+            {
+              "id": "ff-op-d-t3",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-t3-s",
+              "type": "door",
+              "offsetAlongWall": 1.1,
+              "width": 0.78,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.75,
+              "source": "inferred",
+              "label": "Toilet 3 Door"
+            },
+            {
+              "id": "ff-op-d-tc",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-tc-e",
+              "type": "door",
+              "offsetAlongWall": 1.4,
+              "width": 0.78,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_left",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.72,
+              "source": "inferred",
+              "label": "Toilet 4 Door"
+            },
+            {
+              "id": "ff-op-d-t5",
+              "floorId": "floor-1",
+              "wallId": "ff-wi-t5-n",
+              "type": "door",
+              "offsetAlongWall": 1.1,
+              "width": 0.78,
+              "height": 2.1,
+              "sillHeight": 0,
+              "direction": "inward_right",
+              "frameMaterialId": "mat-metal-bronze",
+              "confidence": 0.72,
+              "source": "inferred",
+              "label": "Toilet 5 Door"
+            }
+          ],
+          "staircases": [
+            {
+              "id": "ff-stair-main",
+              "floorId": "floor-1",
+              "position": {
+                "x": 7.55,
+                "z": 3.78
+              },
+              "width": 2.85,
+              "length": 2.85,
+              "rotation": 0,
+              "riserHeight": 0.184,
+              "treadDepth": 0.25,
+              "stepsCount": 18,
+              "style": "dog_leg",
+              "materialId": "mat-granite-charcoal",
+              "railingMaterialId": "mat-metal-bronze",
+              "confidence": 0.87,
+              "source": "detected",
+              "alignedStairId": "gf-stair-main"
+            }
+          ],
+          "columns": [
+            {
+              "id": "ff-c1",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0,
+                "z": 0
+              },
+              "width": 0.26,
+              "depth": 0.26,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "ff-c2",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.6,
+                "z": 0
+              },
+              "width": 0.26,
+              "depth": 0.26,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "ff-c3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0,
+                "z": 10.3
+              },
+              "width": 0.26,
+              "depth": 0.26,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            },
+            {
+              "id": "ff-c4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.6,
+                "z": 10.3
+              },
+              "width": 0.26,
+              "depth": 0.26,
+              "height": 3.1,
+              "materialId": "mat-concrete-arch",
+              "confidence": 0.86,
+              "source": "detected"
+            }
+          ],
+          "furniture": [
+            {
+              "id": "furn-ff-bal-r1-asset-outdoor-chair-0",
+              "assetId": "asset-outdoor-chair",
+              "name": "Teak Balcony Lounge Pair",
+              "category": "outdoor_chair",
+              "roomId": "ff-bal-r1",
+              "floorId": "floor-1",
+              "position": {
+                "x": 2.05,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.5,
+                "depth": 0.75,
+                "height": 0.78
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c8c0b3",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-r1-asset-planter-1",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-r1",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.42,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-r1-asset-planter-2",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-r1",
+              "floorId": "floor-1",
+              "position": {
+                "x": 3.68,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-r2-asset-outdoor-chair-0",
+              "assetId": "asset-outdoor-chair",
+              "name": "Teak Balcony Lounge Pair",
+              "category": "outdoor_chair",
+              "roomId": "ff-bal-r2",
+              "floorId": "floor-1",
+              "position": {
+                "x": 8.55,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.5,
+                "depth": 0.75,
+                "height": 0.78
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c8c0b3",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-r2-asset-planter-1",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-r2",
+              "floorId": "floor-1",
+              "position": {
+                "x": 6.92,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-r2-asset-planter-2",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-r2",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.18,
+                "z": -0.625
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-bed-king-0",
+              "assetId": "asset-bed-king",
+              "name": "Upholstered King Bed",
+              "category": "bed",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 1.8,
+                "z": 1.28
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 2.15,
+                "height": 1.1
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#d9d3c9",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-nightstand-1",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.485,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-nightstand-2",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 3.115,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-wardrobe-sliding-3",
+              "assetId": "asset-wardrobe-sliding",
+              "name": "Full-Height Wardrobe",
+              "category": "wardrobe",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 3.72,
+                "z": 2.65
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.8,
+                "depth": 0.6,
+                "height": 2.2
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-rug-large-4",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 2.1,
+                "z": 2.1
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-master-asset-desk-5",
+              "assetId": "asset-desk",
+              "name": "Minimalist Study Desk",
+              "category": "study_desk",
+              "roomId": "ff-master",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.85,
+                "z": 3.25
+              },
+              "rotation": 3.1416,
+              "dimensions": {
+                "width": 1.2,
+                "depth": 0.58,
+                "height": 0.76
+              },
+              "primaryMaterialId": "mat-wood-oak",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-toilet3-asset-toilet-0",
+              "assetId": "asset-toilet",
+              "name": "Wall-Hung WC & Cistern",
+              "category": "toilet",
+              "roomId": "ff-toilet3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 4.62,
+                "z": 0.52
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.44,
+                "depth": 0.66,
+                "height": 0.82
+              },
+              "primaryMaterialId": "mat-paint-warm-white",
+              "accentColor": "#b8ced6",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed3-asset-bed-king-0",
+              "assetId": "asset-bed-king",
+              "name": "Upholstered King Bed",
+              "category": "bed",
+              "roomId": "ff-bed3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 8.2,
+                "z": 1.28
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 2.15,
+                "height": 1.1
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#d9d3c9",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed3-asset-nightstand-1",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 6.885,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed3-asset-nightstand-2",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 9.515,
+                "z": 0.42
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed3-asset-wardrobe-sliding-3",
+              "assetId": "asset-wardrobe-sliding",
+              "name": "Full-Height Wardrobe",
+              "category": "wardrobe",
+              "roomId": "ff-bed3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.12,
+                "z": 2.65
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.8,
+                "depth": 0.6,
+                "height": 2.2
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed3-asset-rug-large-4",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "ff-bed3",
+              "floorId": "floor-1",
+              "position": {
+                "x": 8.5,
+                "z": 2.1
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-toilet-common-asset-toilet-0",
+              "assetId": "asset-toilet",
+              "name": "Wall-Hung WC & Cistern",
+              "category": "toilet",
+              "roomId": "ff-toilet-common",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.42,
+                "z": 4.32
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.44,
+                "depth": 0.66,
+                "height": 0.82
+              },
+              "primaryMaterialId": "mat-paint-warm-white",
+              "accentColor": "#b8ced6",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-lounge-asset-rug-large-0",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "ff-lounge",
+              "floorId": "floor-1",
+              "position": {
+                "x": 4.8,
+                "z": 5.4
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-lounge-asset-coffee-table-1",
+              "assetId": "asset-coffee-table",
+              "name": "Travertine Coffee Table",
+              "category": "coffee_table",
+              "roomId": "ff-lounge",
+              "floorId": "floor-1",
+              "position": {
+                "x": 4.8,
+                "z": 5.45
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.25,
+                "depth": 0.7,
+                "height": 0.38
+              },
+              "primaryMaterialId": "mat-stone-travertine",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-lounge-asset-tv-unit-2",
+              "assetId": "asset-tv-unit",
+              "name": "Fluted Media Console & TV",
+              "category": "tv_unit",
+              "roomId": "ff-lounge",
+              "floorId": "floor-1",
+              "position": {
+                "x": 4.8,
+                "z": 4.22
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2,
+                "depth": 0.42,
+                "height": 1.35
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#1a1c20",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-bed-king-0",
+              "assetId": "asset-bed-king",
+              "name": "Upholstered King Bed",
+              "category": "bed",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 1.8,
+                "z": 7.98
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 2.15,
+                "height": 1.1
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#d9d3c9",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-nightstand-1",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.485,
+                "z": 7.12
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-nightstand-2",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 3.115,
+                "z": 7.12
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-wardrobe-sliding-3",
+              "assetId": "asset-wardrobe-sliding",
+              "name": "Full-Height Wardrobe",
+              "category": "wardrobe",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 3.72,
+                "z": 9.15
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.8,
+                "depth": 0.6,
+                "height": 2.2
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-rug-large-4",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 2.1,
+                "z": 8.7
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed4-asset-desk-5",
+              "assetId": "asset-desk",
+              "name": "Minimalist Study Desk",
+              "category": "study_desk",
+              "roomId": "ff-bed4",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.85,
+                "z": 9.75
+              },
+              "rotation": 3.1416,
+              "dimensions": {
+                "width": 1.2,
+                "depth": 0.58,
+                "height": 0.76
+              },
+              "primaryMaterialId": "mat-wood-oak",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-toilet5-asset-toilet-0",
+              "assetId": "asset-toilet",
+              "name": "Wall-Hung WC & Cistern",
+              "category": "toilet",
+              "roomId": "ff-toilet5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 4.62,
+                "z": 7.52
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.44,
+                "depth": 0.66,
+                "height": 0.82
+              },
+              "primaryMaterialId": "mat-paint-warm-white",
+              "accentColor": "#b8ced6",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-bed-king-0",
+              "assetId": "asset-bed-king",
+              "name": "Upholstered King Bed",
+              "category": "bed",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 8.2,
+                "z": 8.08
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.95,
+                "depth": 2.15,
+                "height": 1.1
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#d9d3c9",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-nightstand-1",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 6.885,
+                "z": 7.22
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-nightstand-2",
+              "assetId": "asset-nightstand",
+              "name": "Floating Side Table",
+              "category": "nightstand",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 9.515,
+                "z": 7.22
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.5,
+                "depth": 0.42,
+                "height": 0.48
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c39c58",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-wardrobe-sliding-3",
+              "assetId": "asset-wardrobe-sliding",
+              "name": "Full-Height Wardrobe",
+              "category": "wardrobe",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.12,
+                "z": 9.15
+              },
+              "rotation": 1.5708,
+              "dimensions": {
+                "width": 1.8,
+                "depth": 0.6,
+                "height": 2.2
+              },
+              "primaryMaterialId": "mat-wood-walnut",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-rug-large-4",
+              "assetId": "asset-rug-large",
+              "name": "Handwoven Wool Area Rug",
+              "category": "rug",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 8.5,
+                "z": 8.75
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 2.6,
+                "depth": 1.8,
+                "height": 0.025
+              },
+              "primaryMaterialId": "mat-fabric-boucle",
+              "accentColor": "#8d8478",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bed5-asset-desk-5",
+              "assetId": "asset-desk",
+              "name": "Minimalist Study Desk",
+              "category": "study_desk",
+              "roomId": "ff-bed5",
+              "floorId": "floor-1",
+              "position": {
+                "x": 7.25,
+                "z": 9.75
+              },
+              "rotation": 3.1416,
+              "dimensions": {
+                "width": 1.2,
+                "depth": 0.58,
+                "height": 0.76
+              },
+              "primaryMaterialId": "mat-wood-oak",
+              "accentColor": "#2c2926",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-front-asset-outdoor-chair-0",
+              "assetId": "asset-outdoor-chair",
+              "name": "Teak Balcony Lounge Pair",
+              "category": "outdoor_chair",
+              "roomId": "ff-bal-front",
+              "floorId": "floor-1",
+              "position": {
+                "x": 5.3,
+                "z": 10.975
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 1.5,
+                "depth": 0.75,
+                "height": 0.78
+              },
+              "primaryMaterialId": "mat-wood-teak",
+              "accentColor": "#c8c0b3",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-front-asset-planter-1",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-front",
+              "floorId": "floor-1",
+              "position": {
+                "x": 0.42,
+                "z": 10.975
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            },
+            {
+              "id": "furn-ff-bal-front-asset-planter-2",
+              "assetId": "asset-planter",
+              "name": "Architectural Stone Planter",
+              "category": "planter",
+              "roomId": "ff-bal-front",
+              "floorId": "floor-1",
+              "position": {
+                "x": 10.18,
+                "z": 10.975
+              },
+              "rotation": 0,
+              "dimensions": {
+                "width": 0.48,
+                "depth": 0.48,
+                "height": 1.15
+              },
+              "primaryMaterialId": "mat-stone-slate",
+              "accentColor": "#4c6648",
+              "source": "inferred"
+            }
+          ],
+          "source": "detected"
+        }
+      ],
+      "exterior": {
+        "style": "contemporary_indian",
+        "facadeMaterialId": "mat-paint-warm-white",
+        "accentCladdingMaterialId": "mat-wood-teak",
+        "plinthMaterialId": "mat-stone-slate",
+        "roofStyle": "cantilever_overhang",
+        "windowStyle": "aluminum_slim",
+        "railingStyle": "frameless_glass",
+        "showLandscaping": true,
+        "treeDensity": "moderate",
+        "showBoundaryWall": true,
+        "showDriveway": true,
+        "showOutdoorLighting": true,
+        "showLouvers": true
+      },
+      "lighting": {
+        "mood": "golden_hour",
+        "sunAzimuth": 138,
+        "sunElevation": 31,
+        "sunIntensity": 2.75,
+        "ambientIntensity": 0.62,
+        "exposure": 1.08,
+        "interiorWarmth": 0.9,
+        "enableShadows": true
+      },
+      "calibration": {
+        "isCalibrated": false,
+        "warningMessage": "Proportional reconstruction active. Source drawing contains low-resolution annotations — confirm one known measurement (e.g., Car Parking width or Living Hall span) to calibrate exact building dimensions."
+      },
+      "renderQuality": "high"
+    },
+    "customMaterials": [
+      {
+        "id": "mat-marble-ivory",
+        "name": "Statuario Ivory Marble",
+        "category": "marble",
+        "baseColor": "#c9c3b8",
+        "secondaryColor": "#857d71",
+        "roughness": 0.24,
+        "metalness": 0.04,
+        "bumpScale": 0.01,
+        "textureScale": 2.2,
+        "description": "Honed luxury marble with soft warm grey veining for living spaces and lobbies."
+      },
+      {
+        "id": "mat-granite-charcoal",
+        "name": "Deccan Black Granite",
+        "category": "granite",
+        "baseColor": "#2c2f34",
+        "secondaryColor": "#4c5158",
+        "roughness": 0.24,
+        "metalness": 0.08,
+        "bumpScale": 0.015,
+        "textureScale": 3,
+        "description": "Speckled dark granite suited for kitchen countertops, steps, and exterior plinths."
+      },
+      {
+        "id": "mat-wood-teak",
+        "name": "Burmese Warm Teak",
+        "category": "wood",
+        "baseColor": "#7a5233",
+        "secondaryColor": "#543620",
+        "roughness": 0.48,
+        "metalness": 0.02,
+        "bumpScale": 0.025,
+        "textureScale": 1.8,
+        "description": "Rich natural teak timber ideal for louvers, doors, cabinetry, and ceiling soffits."
+      },
+      {
+        "id": "mat-wood-oak",
+        "name": "Smoked Engineered Oak",
+        "category": "engineered_wood",
+        "baseColor": "#a3825c",
+        "secondaryColor": "#7d6142",
+        "roughness": 0.42,
+        "metalness": 0,
+        "bumpScale": 0.02,
+        "textureScale": 2.4,
+        "description": "Wide-plank engineered wood flooring with subtle grain variation for bedrooms."
+      },
+      {
+        "id": "mat-wood-walnut",
+        "name": "American Walnut",
+        "category": "wood",
+        "baseColor": "#4a3527",
+        "secondaryColor": "#2f2017",
+        "roughness": 0.44,
+        "metalness": 0.03,
+        "bumpScale": 0.022,
+        "textureScale": 2,
+        "description": "Deep walnut finish for contemporary furniture, sideboards, and feature panels."
+      },
+      {
+        "id": "mat-concrete-arch",
+        "name": "Board-Formed Concrete",
+        "category": "concrete",
+        "baseColor": "#7d8084",
+        "secondaryColor": "#63666a",
+        "roughness": 0.82,
+        "metalness": 0.02,
+        "bumpScale": 0.045,
+        "textureScale": 1.5,
+        "description": "Architectural fair-faced concrete for slabs, parapets, and minimalist facades."
+      },
+      {
+        "id": "mat-stone-travertine",
+        "name": "Honed Kota Limestone",
+        "category": "stone",
+        "baseColor": "#b5ab9a",
+        "secondaryColor": "#918776",
+        "roughness": 0.72,
+        "metalness": 0,
+        "bumpScale": 0.04,
+        "textureScale": 2,
+        "description": "Natural textured limestone suited for exterior cladding, verandahs, and driveways."
+      },
+      {
+        "id": "mat-stone-slate",
+        "name": "Cobble Basalt Stone",
+        "category": "stone",
+        "baseColor": "#4b4e54",
+        "secondaryColor": "#36393e",
+        "roughness": 0.85,
+        "metalness": 0.02,
+        "bumpScale": 0.055,
+        "textureScale": 2.8,
+        "description": "Textured exterior basalt pavers for parking porticos and courtyard pathways."
+      },
+      {
+        "id": "mat-tile-ceramic",
+        "name": "Sandstone Ceramic Tile",
+        "category": "ceramic_tile",
+        "baseColor": "#cfc6b8",
+        "secondaryColor": "#a89f92",
+        "roughness": 0.36,
+        "metalness": 0.02,
+        "bumpScale": 0.02,
+        "textureScale": 3.2,
+        "description": "Large-format rectified ceramic tile for kitchens, utilities, and wet areas."
+      },
+      {
+        "id": "mat-tile-bath",
+        "name": "Mist Grey Porcelain",
+        "category": "ceramic_tile",
+        "baseColor": "#8d949b",
+        "secondaryColor": "#6f767e",
+        "roughness": 0.42,
+        "metalness": 0.02,
+        "bumpScale": 0.018,
+        "textureScale": 3,
+        "description": "Slip-resistant matte porcelain tile for bathrooms and utility rooms."
+      },
+      {
+        "id": "mat-glass-clear",
+        "name": "Architectural Clear Glass",
+        "category": "glass",
+        "baseColor": "#b8ced6",
+        "roughness": 0.06,
+        "metalness": 0.1,
+        "bumpScale": 0,
+        "textureScale": 1,
+        "opacity": 0.34,
+        "description": "Low-iron architectural glazing for windows, sliding doors, and balcony rails."
+      },
+      {
+        "id": "mat-metal-bronze",
+        "name": "Anodized Dark Bronze",
+        "category": "metal",
+        "baseColor": "#2c2926",
+        "roughness": 0.28,
+        "metalness": 0.88,
+        "bumpScale": 0.006,
+        "textureScale": 1.5,
+        "description": "Precision extruded aluminum finish for window frames, railings, and hardware."
+      },
+      {
+        "id": "mat-metal-brass",
+        "name": "Brushed Architectural Brass",
+        "category": "metal",
+        "baseColor": "#c39c58",
+        "roughness": 0.22,
+        "metalness": 0.92,
+        "bumpScale": 0.005,
+        "textureScale": 1.5,
+        "description": "Warm satin brass accent for light fixtures, handles, and interior trims."
+      },
+      {
+        "id": "mat-paint-warm-white",
+        "name": "Alabaster Lime Plaster",
+        "category": "paint",
+        "baseColor": "#cac4ba",
+        "secondaryColor": "#b7b0a5",
+        "roughness": 0.88,
+        "metalness": 0,
+        "bumpScale": 0.015,
+        "textureScale": 2,
+        "description": "Soft matte mineral plaster for warm contemporary exterior and interior walls."
+      },
+      {
+        "id": "mat-paint-greige",
+        "name": "Warm Graphite Stucco",
+        "category": "paint",
+        "baseColor": "#52565e",
+        "secondaryColor": "#43464d",
+        "roughness": 0.86,
+        "metalness": 0,
+        "bumpScale": 0.018,
+        "textureScale": 2,
+        "description": "Architectural charcoal stucco finish for accent elevations and feature walls."
+      },
+      {
+        "id": "mat-paint-ivory-int",
+        "name": "Warm Linen Interior",
+        "category": "paint",
+        "baseColor": "#c8c0b4",
+        "secondaryColor": "#bab2a5",
+        "roughness": 0.9,
+        "metalness": 0,
+        "bumpScale": 0.009,
+        "textureScale": 2.5,
+        "description": "Low-sheen neutral emulsion designed for interior rooms and ceilings."
+      },
+      {
+        "id": "mat-paint-sage",
+        "name": "Muted Olive Plaster",
+        "category": "paint",
+        "baseColor": "#6f7869",
+        "secondaryColor": "#60685b",
+        "roughness": 0.88,
+        "metalness": 0,
+        "bumpScale": 0.012,
+        "textureScale": 2,
+        "description": "Restrained organic accent paint for bedrooms and calm lounge spaces."
+      },
+      {
+        "id": "mat-paint-terracotta",
+        "name": "Sienna Clay Wash",
+        "category": "paint",
+        "baseColor": "#9b6b52",
+        "secondaryColor": "#845943",
+        "roughness": 0.9,
+        "metalness": 0,
+        "bumpScale": 0.016,
+        "textureScale": 2,
+        "description": "Earthy matte clay tone suited for Indian contemporary accent walls."
+      },
+      {
+        "id": "mat-fabric-boucle",
+        "name": "Oatmeal Linen Weave",
+        "category": "fabric",
+        "baseColor": "#c8c0b3",
+        "secondaryColor": "#aba294",
+        "roughness": 0.94,
+        "metalness": 0,
+        "bumpScale": 0.03,
+        "textureScale": 4,
+        "description": "Woven matte upholstery fabric for sofas, lounge chairs, and drapery."
+      },
+      {
+        "id": "mat-fabric-charcoal",
+        "name": "Slate Tweed Upholstery",
+        "category": "fabric",
+        "baseColor": "#484d55",
+        "secondaryColor": "#3a3e45",
+        "roughness": 0.92,
+        "metalness": 0,
+        "bumpScale": 0.028,
+        "textureScale": 4.2,
+        "description": "Durable dark woven fabric suited for beds, dining chairs, and rugs."
+      },
+      {
+        "id": "mat-leather-cognac",
+        "name": "Saddle Cognac Leather",
+        "category": "leather",
+        "baseColor": "#7a4b2a",
+        "secondaryColor": "#5c361d",
+        "roughness": 0.38,
+        "metalness": 0.02,
+        "bumpScale": 0.014,
+        "textureScale": 3,
+        "description": "Supple full-grain leather with soft sheen for statement lounge seating."
+      }
+    ],
+    "renders": [],
+    "aiNotes": [
+      "Left drawing mapped to Ground Floor (level 0); right drawing mapped to First Floor (level 1).",
+      "Dog-leg staircase core aligned vertically at X: 7.55m, Z: 3.78m across both floors.",
+      "Utility area behind Kitchen and front/rear First Floor balconies classified as inferred depth extensions.",
+      "Ventilator positions and interior door swing directions marked as inferred pending user confirmation.",
+      "Scale calibration required before generating construction-grade area schedules."
+    ],
+    "lastAiAnalyzedAt": "2026-12-27T13:56:26.895Z"
+  }
+]
