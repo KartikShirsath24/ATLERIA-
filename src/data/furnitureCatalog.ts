@@ -236,6 +236,26 @@ export const FURNITURE_CATALOG: FurnitureAssetDefinition[] = [
     accentColor: '#2c2926',
     description: 'Slim timber writing desk with sculpted metal legs and task chair.',
   },
+  {
+    assetId: 'asset-dresser',
+    name: 'Walnut Vanity Dresser & Mirror',
+    category: 'dresser',
+    recommendedRooms: ['bedroom'],
+    dimensions: { width: 1.15, depth: 0.46, height: 1.65 },
+    defaultMaterialId: 'mat-wood-walnut',
+    accentColor: '#c39c58',
+    description: 'Four-drawer timber credenza topped with arched brass-framed vanity mirror.',
+  },
+  {
+    assetId: 'asset-curtains',
+    name: 'Floor-to-Ceiling Linen Curtains',
+    category: 'curtains',
+    recommendedRooms: ['bedroom', 'living', 'living_dining', 'lounge'],
+    dimensions: { width: 1.85, depth: 0.14, height: 2.65 },
+    defaultMaterialId: 'mat-fabric-boucle',
+    accentColor: '#c39c58',
+    description: 'Pleated sheer and blackout drapery suspended from a matte bronze rod.',
+  },
 ];
 
 export function findFurnitureAsset(assetId: string): FurnitureAssetDefinition | undefined {

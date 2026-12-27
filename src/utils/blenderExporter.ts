@@ -123,6 +123,22 @@ def get_or_create_material(spec):
     bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
     bsdf.inputs["Roughness"].default_value = float(spec.get("roughness", 0.6))
     bsdf.inputs["Metallic"].default_value = float(spec.get("metalness", 0.0))
+    cat = spec.get("category", "paint")
+    if cat in ("marble", "granite") and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = 0.35
+        bsdf.inputs["Coat Roughness"].default_value = 0.16
+    bump_scale = float(spec.get("bumpScale", 0.015))
+    if bump_scale > 0.002 and cat != "glass":
+        nt = mat.node_tree
+        tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 18.0 if cat in ("stone", "concrete") else 28.0
+        noise.inputs["Detail"].default_value = 5.0
+        bump = nt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = min(0.35, bump_scale * 8.0)
+        nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
+        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     opacity = spec.get("opacity", 1.0)
     if opacity is not None and opacity < 0.99:
         bsdf.inputs["Transmission Weight"].default_value = 1.0 - float(opacity)
@@ -218,27 +234,54 @@ def setup_lighting_and_cycles():
     scene.render.engine = "CYCLES"
     scene.cycles.samples = ${samples}
     scene.cycles.use_denoising = True
+    scene.view_settings.view_transform = "AgX"
     scene.render.resolution_x = 1920
     scene.render.resolution_y = 1080
 
+    # Physical Nishita Sky World Shader
+    world = bpy.data.worlds.new("ALTERIA_World")
+    scene.world = world
+    world.use_nodes = True
+    wnodes = world.node_tree.nodes
+    wlinks = world.node_tree.links
+    wnodes.clear()
+    out = wnodes.new("ShaderNodeOutputWorld")
+    bg = wnodes.new("ShaderNodeBackground")
+    bg.inputs["Strength"].default_value = 0.65
+    sky = wnodes.new("ShaderNodeTexSky")
+    sky.sky_type = "NISHITA"
+    sky.sun_elevation = math.radians(float(CANONICAL_DATA.get("lighting", {}).get("sunElevation", 31)))
+    sky.sun_rotation = math.radians(float(CANONICAL_DATA.get("lighting", {}).get("sunAzimuth", 138)))
+    wlinks.new(sky.outputs["Color"], bg.inputs["Color"])
+    wlinks.new(bg.outputs["Background"], out.inputs["Surface"])
+
     # Key Sun Light
     sun_data = bpy.data.lights.new(name="ALTERIA_Sun", type="SUN")
-    sun_data.energy = 3.2
+    sun_data.energy = float(CANONICAL_DATA.get("lighting", {}).get("sunIntensity", 2.8))
     sun_data.color = (1.0, 0.94, 0.85)
     sun_obj = bpy.data.objects.new(name="ALTERIA_Sun", object_data=sun_data)
     sun_obj.rotation_euler = (math.radians(48), math.radians(18), math.radians(-38))
     scene.collection.objects.link(sun_obj)
 
-    # Exterior Hero Camera
+    # Multi-Camera Rig (Exterior Hero, Rear, Aerial, Living Interior)
     fp = CANONICAL_DATA["footprint"]
-    cam_data = bpy.data.cameras.new(name="ALTERIA_Exterior_Cam")
-    cam_data.lens = 28
-    cam_obj = bpy.data.objects.new(name="ALTERIA_Exterior_Cam", object_data=cam_data)
-    cam_obj.location = (fp["width"] * 1.45, -fp["depth"] * 1.65, 7.2)
-    direction = Vector((fp["width"] * 0.5, -fp["depth"] * 0.5, 2.8)) - cam_obj.location
-    cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    scene.collection.objects.link(cam_obj)
-    scene.camera = cam_obj
+    cx, cy = fp["width"] * 0.5, -fp["depth"] * 0.5
+    cams = [
+        ("ALTERIA_Exterior_Cam", (fp["width"] * 1.45, -fp["depth"] * 1.65, 7.2), (cx, cy, 2.8), 28),
+        ("ALTERIA_Rear_Cam", (-fp["width"] * 0.55, fp["depth"] * 0.85, 6.4), (cx, cy, 2.8), 28),
+        ("ALTERIA_Aerial_Cam", (cx + 1.0, cy - fp["depth"] * 0.35, max(fp["width"], fp["depth"]) * 1.9), (cx, cy, 1.0), 32),
+        ("ALTERIA_Interior_Living", (cx + 1.2, -fp["depth"] * 0.65, 1.65), (cx - 1.2, -fp["depth"] * 0.45, 1.2), 22),
+    ]
+    for name, loc, tgt, lens in cams:
+        cdata = bpy.data.cameras.new(name=name)
+        cdata.lens = lens
+        cobj = bpy.data.objects.new(name=name, object_data=cdata)
+        cobj.location = Vector(loc)
+        direction = Vector(tgt) - cobj.location
+        cobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        scene.collection.objects.link(cobj)
+        if name == "ALTERIA_Exterior_Cam":
+            scene.camera = cobj
 
 
 def main():

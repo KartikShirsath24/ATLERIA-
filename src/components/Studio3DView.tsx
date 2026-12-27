@@ -1,6 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -14,10 +16,13 @@ import {
   Sofa,
   Tag,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { DEFAULT_MATERIALS } from '../data/materials';
 import { CameraMode, SelectionPayload, ViewportOptions } from '../engine/AlteriaViewport';
 import { LightingMood, Project, RenderQualityPreset } from '../types/architecture';
+import { uploadCustomGlbAsset } from '../utils/api';
+import { validateArchitecture } from '../utils/architecturalValidator';
 import { formatArea, formatLength } from '../utils/geometryMath';
 import { ThreeCanvasHost, ThreeCanvasHostHandle } from './ThreeCanvasHost';
 
@@ -51,6 +56,16 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('building');
   const [selected, setSelected] = useState<SelectionPayload | null>(null);
+  const [showValidationPanel, setShowValidationPanel] = useState(false);
+  const [hdriStatus, setHdriStatus] = useState('');
+  const [glbStatus, setGlbStatus] = useState('');
+  const hdriInputRef = useRef<HTMLInputElement | null>(null);
+  const glbInputRef = useRef<HTMLInputElement | null>(null);
+
+  const validationReport = useMemo(
+    () => validateArchitecture(project.building),
+    [project.building],
+  );
 
   const visibleFloorIds = useMemo(
     () => (floorFilter === 'all' ? undefined : [floorFilter]),
@@ -166,6 +181,62 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
     onUpdateProject({ ...project, building: { ...project.building, renderQuality: quality } }, true);
   };
 
+  const handleHdriUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setHdriStatus('Loading HDRI...');
+    try {
+      await hostRef.current?.loadCustomHdri(file);
+      setHdriStatus(`Loaded ${file.name}`);
+    } catch {
+      setHdriStatus('Failed to load .hdr file');
+    }
+  };
+
+  const handleReplaceGlb = async (furnitureId: string, file: File | undefined) => {
+    if (!file) return;
+    setGlbStatus('Uploading GLB...');
+    try {
+      const dataBase64: string = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          resolve(res.includes(',') ? res.split(',')[1] : res);
+        };
+        reader.onerror = () => reject(new Error('File read error'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await uploadCustomGlbAsset(project.id, {
+        fileName: file.name,
+        dataBase64,
+      });
+      const floors = project.building.floors.map((f) => ({
+        ...f,
+        furniture: f.furniture.map((it) =>
+          it.id === furnitureId
+            ? { ...it, customGlbUrl: uploaded.url, customGlbName: uploaded.fileName }
+            : it,
+        ),
+      }));
+      onUpdateProject({ ...project, building: { ...project.building, floors } }, true);
+      setGlbStatus(`Attached ${uploaded.fileName}`);
+    } catch (err) {
+      setGlbStatus(err instanceof Error ? err.message : 'GLB upload failed');
+    }
+  };
+
+  const handleClearCustomGlb = (furnitureId: string) => {
+    const floors = project.building.floors.map((f) => ({
+      ...f,
+      furniture: f.furniture.map((it) =>
+        it.id === furnitureId
+          ? { ...it, customGlbUrl: undefined, customGlbName: undefined }
+          : it,
+      ),
+    }));
+    onUpdateProject({ ...project, building: { ...project.building, floors } }, true);
+    setGlbStatus('Reverted to sculpted model');
+  };
+
   const handleCameraPreset = (preset: CameraMode | 'hero' | 'rear' | 'top' | 'side') => {
     if (
       preset === 'orbit' ||
@@ -239,18 +310,42 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
             ))}
           </div>
 
-          {/* Rendering Quality */}
-          <div className="flex items-center gap-1.5">
+          {/* Validation Indicator & Rendering Quality */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowValidationPanel((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                validationReport.errorCount > 0
+                  ? 'border-[#523030] bg-[#1e1313] text-[#e89898]'
+                  : 'border-[#252934] bg-[#141720] text-[#8db89d]'
+              }`}
+            >
+              {validationReport.errorCount > 0 ? (
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+              )}
+              {validationReport.errorCount > 0
+                ? `${validationReport.errorCount} Err · ${validationReport.warningCount} Warn`
+                : `Valid (${validationReport.warningCount} Warn)`}
+            </button>
             <Camera className="h-3.5 w-3.5 text-[#c9a25e]" aria-hidden="true" />
             <select
               aria-label="Rendering quality preset"
-              value={project.building.renderQuality}
+              value={
+                project.building.renderQuality === 'realtime'
+                  ? 'draft'
+                  : project.building.renderQuality === 'ultra'
+                    ? 'preview'
+                    : project.building.renderQuality
+              }
               onChange={(e) => updateQuality(e.target.value as RenderQualityPreset)}
               className="rounded border border-[#2d323e] bg-[#141720] px-2 py-1 text-[11px] text-[#eceae4]"
             >
-              <option value="realtime">Real-time preview</option>
-              <option value="high">High quality</option>
-              <option value="ultra">Ultra quality</option>
+              <option value="draft">Draft (Performance)</option>
+              <option value="high">High (Balanced)</option>
+              <option value="preview">Preview (Max Real-Time)</option>
             </select>
           </div>
         </div>
@@ -269,6 +364,40 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
           {(cameraMode === 'first_person' || cameraMode === 'free') && (
             <div className="pointer-events-none absolute left-4 top-3 rounded border border-[#2a2f3c] bg-[#0e1015]/90 px-3 py-1.5 text-[11px] text-[#d5d8df]">
               Use W A S D / Arrow keys to walk · Drag to look {cameraMode === 'free' ? '· Q/E height' : ''}
+            </div>
+          )}
+
+          {/* Toggleable Architectural Validation Overlay */}
+          {showValidationPanel && (
+            <div className="absolute right-3 top-3 z-20 max-h-[300px] w-80 overflow-y-auto rounded border border-[#2d323e] bg-[#0e1015]/95 p-3 text-[11px] shadow-lg">
+              <div className="mb-2 flex items-center justify-between border-b border-[#252934] pb-1.5">
+                <span className="font-semibold text-[#eceae4]">Validation Issues ({validationReport.issues.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setShowValidationPanel(false)}
+                  className="text-[#8c92a0] hover:text-[#eceae4]"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="space-y-2">
+                {validationReport.issues.slice(0, 14).map((iss) => (
+                  <div key={iss.id} className="rounded border border-[#20242e] bg-[#13161e] p-2">
+                    <p
+                      className={
+                        iss.severity === 'error'
+                          ? 'font-medium text-[#e89898]'
+                          : iss.severity === 'warning'
+                            ? 'font-medium text-[#e0c078]'
+                            : 'font-medium text-[#8db8e8]'
+                      }
+                    >
+                      {iss.message}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-[#858b99]">{iss.suggestion}</p>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -588,6 +717,46 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                       Del
                     </button>
                   </div>
+
+                  {/* Custom GLB/GLTF Model Replacement */}
+                  <div className="space-y-2 border-t border-[#20242e] pt-3">
+                    <p className="text-[11px] font-medium text-[#c5cad3]">3D Asset Source</p>
+                    <p className="text-[11px] text-[#8c92a0]">
+                      {activeFurniture.item.customGlbName
+                        ? `Custom GLB: ${activeFurniture.item.customGlbName}`
+                        : 'Built-in sculpted procedural asset'}
+                    </p>
+                    <input
+                      ref={glbInputRef}
+                      type="file"
+                      accept=".glb,.gltf"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleReplaceGlb(activeFurniture.item.id, e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => glbInputRef.current?.click()}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-[#3a3324] bg-[#181611] px-2.5 py-1.5 text-[11px] text-[#c9a25e] hover:bg-[#231f16]"
+                      >
+                        <Upload className="h-3 w-3" aria-hidden="true" />
+                        Replace with GLB
+                      </button>
+                      {activeFurniture.item.customGlbUrl && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearCustomGlb(activeFurniture.item.id)}
+                          className="rounded border border-[#2d323e] bg-[#141720] px-2.5 py-1.5 text-[11px] text-[#969ba6] hover:text-[#eceae4]"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    {glbStatus && <p className="text-[10px] text-[#c9a25e]">{glbStatus}</p>}
+                  </div>
                 </>
               ) : (
                 <p className="text-[#8c92a0]">
@@ -742,6 +911,42 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                   className="mt-1 w-full accent-[#c9a25e]"
                 />
               </label>
+
+              {/* Optional Custom HDRI Environment Map (.hdr) */}
+              <div className="space-y-2 border-t border-[#20242e] pt-3">
+                <p className="text-[11px] font-medium text-[#c5cad3]">HDRI Environment Lighting</p>
+                <input
+                  ref={hdriInputRef}
+                  type="file"
+                  accept=".hdr"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleHdriUpload(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => hdriInputRef.current?.click()}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-[#2d323e] bg-[#141720] px-2.5 py-1.5 text-[11px] text-[#d5d8df] hover:border-[#c9a25e]"
+                  >
+                    <Upload className="h-3 w-3 text-[#c9a25e]" aria-hidden="true" />
+                    Load .HDR Map
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hostRef.current?.resetEnvironment();
+                      setHdriStatus('Studio PMREM active');
+                    }}
+                    className="rounded border border-[#2d323e] bg-[#141720] px-2.5 py-1.5 text-[11px] text-[#969ba6] hover:text-[#eceae4]"
+                  >
+                    Reset
+                  </button>
+                </div>
+                {hdriStatus && <p className="text-[10px] text-[#8db89d]">{hdriStatus}</p>}
+              </div>
             </div>
           )}
         </div>

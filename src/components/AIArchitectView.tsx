@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  FileText,
   Ruler,
   ScanSearch,
   Sparkles,
@@ -24,11 +25,22 @@ const SOURCE_LABELS: Record<ProvenanceSource, string> = {
   unknown: 'Unknown',
 };
 
+function getPlanPreviewUrl(dataUrl?: string, uploadedAt?: string): string {
+  if (!dataUrl) return '';
+  if (dataUrl.startsWith('/api/uploads/')) {
+    const stamp = encodeURIComponent(uploadedAt || 'latest');
+    return `${dataUrl}${dataUrl.includes('?') ? '&' : '?'}v=${stamp}`;
+  }
+  return dataUrl;
+}
+
 export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
   project,
   onUpdateProject,
   onNavigate,
 }) => {
+  const latestPlan = project.uploadedPlans[project.uploadedPlans.length - 1];
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(latestPlan?.id ?? '');
   const [floorIdx, setFloorIdx] = useState(0);
   const [provenanceFilter, setProvenanceFilter] = useState<ProvenanceSource | 'all'>('all');
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(
@@ -37,15 +49,34 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
   const [refRoomId, setRefRoomId] = useState<string>(project.building.floors[0]?.rooms[0]?.id ?? '');
   const [targetLength, setTargetLength] = useState('4.0');
   const [refAxis, setRefAxis] = useState<'width' | 'depth'>('width');
-  const [aiNotesPrompt, setAiNotesPrompt] = useState(
-    'Left drawing = Ground Floor. Right drawing = First Floor. Preserve aligned staircase position.',
-  );
+  const [aiNotesPrompt, setAiNotesPrompt] = useState('');
   const [runningAi, setRunningAi] = useState(false);
   const [aiMessage, setAiMessage] = useState('');
   const [aiError, setAiError] = useState('');
 
+  useEffect(() => {
+    const newest = project.uploadedPlans[project.uploadedPlans.length - 1];
+    setSelectedPlanId(newest?.id ?? '');
+    setFloorIdx(0);
+    const firstRoomId = project.building.floors[0]?.rooms[0]?.id ?? null;
+    setSelectedRoomId(firstRoomId);
+    setRefRoomId(firstRoomId ?? '');
+    setAiMessage('');
+    setAiError('');
+    setAiNotesPrompt('');
+  }, [project.id, project.building.revisionId]);
+
+  useEffect(() => {
+    const exists = project.uploadedPlans.some((p) => p.id === selectedPlanId);
+    if (!exists && project.uploadedPlans.length > 0) {
+      setSelectedPlanId(project.uploadedPlans[project.uploadedPlans.length - 1].id);
+    }
+  }, [project.uploadedPlans, selectedPlanId]);
+
   const floor = project.building.floors[floorIdx] ?? project.building.floors[0];
-  const activePlan = project.uploadedPlans[0];
+  const activePlan =
+    project.uploadedPlans.find((p) => p.id === selectedPlanId) ??
+    project.uploadedPlans[project.uploadedPlans.length - 1];
   const allRooms = project.building.floors.flatMap((f) => f.rooms);
 
   const selectedRoom = floor?.rooms.find((r) => r.id === selectedRoomId) ?? null;
@@ -103,35 +134,65 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
   };
 
   const handleRunGeminiAnalysis = async () => {
-    if (!activePlan?.dataUrl) {
-      setAiError('Upload a PNG, JPG, or WebP floor plan sheet first.');
+    if (!activePlan) {
+      setAiError('Upload a PNG, JPG, WebP, or PDF floor plan sheet first.');
       return;
     }
     setRunningAi(true);
     setAiError('');
     setAiMessage('');
     try {
-      const resp = await fetch(activePlan.dataUrl);
-      const blob = await resp.blob();
-      const dataUrl: string = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Could not encode floor plan image.'));
-        reader.readAsDataURL(blob);
-      });
-      const base64 = dataUrl.split(',')[1] || '';
-      const mimeType =
-        blob.type === 'image/png' || blob.type === 'image/webp' ? blob.type : 'image/jpeg';
+      let imageBase64: string | undefined;
+      let mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | undefined;
+
+      if (
+        activePlan.mimeType === 'image/png' ||
+        activePlan.mimeType === 'image/jpeg' ||
+        activePlan.mimeType === 'image/webp' ||
+        activePlan.mimeType === 'application/pdf'
+      ) {
+        mimeType = activePlan.mimeType;
+      }
+
+      // If this drawing is NOT backed by server storage (e.g., seeded static asset), encode from URL with cache disabled
+      if (!activePlan.serverPath && activePlan.dataUrl) {
+        const resp = await fetch(activePlan.dataUrl, { cache: 'no-store' });
+        const blob = await resp.blob();
+        const dataUrl: string = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Could not encode floor plan file.'));
+          reader.readAsDataURL(blob);
+        });
+        imageBase64 = dataUrl.split(',')[1] || '';
+        mimeType =
+          blob.type === 'application/pdf'
+            ? 'application/pdf'
+            : blob.type === 'image/png' || blob.type === 'image/webp'
+              ? blob.type
+              : 'image/jpeg';
+      }
 
       const result = await analyzeFloorPlanWithAI({
         projectId: project.id,
-        imageBase64: base64,
+        uploadId: activePlan.id,
+        imageBase64,
         mimeType,
-        floorHint: activePlan.floorRegionHint ?? 'left_ground_right_first',
-        userInstructions: aiNotesPrompt,
+        floorHint: activePlan.floorRegionHint ?? 'full',
+        pdfPage: activePlan.pdfPage,
+        userInstructions: aiNotesPrompt.trim() || undefined,
       });
+
       onUpdateProject(result.project, false);
-      setAiMessage('AI architectural JSON reconstructed and saved to canonical model. Review scale calibration below.');
+      setFloorIdx(0);
+      const nextRoomId = result.project.building.floors[0]?.rooms[0]?.id ?? null;
+      setSelectedRoomId(nextRoomId);
+      setRefRoomId(nextRoomId ?? '');
+      const floorCount = result.project.building.floors.length;
+      const roomCount = result.project.building.floors.reduce((sum, f) => sum + f.rooms.length, 0);
+      setAiMessage(
+        `Gemini reconstructed ${floorCount} floor(s), ${roomCount} room(s) from "${activePlan.fileName}" (${activePlan.id}) into new building ${result.project.building.id}.`,
+      );
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'AI floor plan interpretation failed.');
     } finally {
@@ -219,20 +280,49 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
       <div className="mt-6 grid gap-6 lg:grid-cols-12">
         {/* Source Drawing */}
         <div className="flex flex-col rounded-md border border-[#252934] bg-[#12141a] lg:col-span-5">
-          <div className="flex items-center justify-between border-b border-[#252934] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#252934] px-4 py-3">
             <h2 className="text-[13px] font-medium text-[#eceae4]">Source Floor Plan Drawing</h2>
-            <span className="font-mono text-[11px] text-[#8c92a0]">
-              {activePlan?.floorRegionHint === 'left_ground_right_first' ? 'L: Ground · R: First' : 'Single sheet'}
-            </span>
+            {project.uploadedPlans.length > 1 ? (
+              <select
+                aria-label="Select source drawing"
+                value={activePlan?.id ?? ''}
+                onChange={(e) => setSelectedPlanId(e.target.value)}
+                className="max-w-[210px] rounded border border-[#2d323e] bg-[#0e1015] px-2 py-1 text-[11px] text-[#eceae4]"
+              >
+                {project.uploadedPlans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.fileName} ({p.id})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="font-mono text-[11px] text-[#8c92a0]">
+                {activePlan?.floorRegionHint === 'left_ground_right_first'
+                  ? 'L: Ground · R: First'
+                  : activePlan?.floorRegionHint === 'top_ground_bottom_first'
+                    ? 'T: Ground · B: First'
+                    : 'Single sheet'}
+              </span>
+            )}
           </div>
           <div className="flex min-h-[300px] items-center justify-center bg-[#0c0e13] p-4">
-            {activePlan?.dataUrl ? (
+            {activePlan?.dataUrl && activePlan.mimeType.startsWith('image/') ? (
               <img
-                src={activePlan.dataUrl}
-                alt="Uploaded source floor plan"
+                key={`${activePlan.id}-${activePlan.uploadedAt}`}
+                src={getPlanPreviewUrl(activePlan.dataUrl, activePlan.uploadedAt)}
+                alt={activePlan.fileName}
                 referrerPolicy="no-referrer"
+                data-testid="ai-source-plan-preview"
                 className="max-h-[340px] w-auto max-w-full rounded border border-[#252934] object-contain"
               />
+            ) : activePlan?.dataUrl && activePlan.mimeType === 'application/pdf' ? (
+              <div className="text-center text-[12px] text-[#969ba6]">
+                <FileText className="mx-auto mb-2 h-7 w-7 text-[#c9a25e]" aria-hidden="true" />
+                <p className="font-medium text-[#eceae4]">{activePlan.fileName}</p>
+                <p className="mt-1 font-mono text-[11px] text-[#8c92a0]">
+                  PDF · Page {activePlan.pdfPage ?? 1} · {activePlan.id}
+                </p>
+              </div>
             ) : (
               <div className="text-center text-[12px] text-[#7e8594]">
                 <ScanSearch className="mx-auto mb-2 h-6 w-6" aria-hidden="true" />
@@ -240,15 +330,27 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
               </div>
             )}
           </div>
+          {activePlan && (
+            <div className="border-t border-[#1e222b] px-4 py-2 font-mono text-[10px] text-[#8c92a0]">
+              {activePlan.fileName} · ID: {activePlan.id} ·{' '}
+              {activePlan.processingStatus ? `Status: ${activePlan.processingStatus} · ` : ''}
+              {new Date(activePlan.uploadedAt).toLocaleString()}
+            </div>
+          )}
           <div className="border-t border-[#252934] p-4">
             <label htmlFor="ai-guidance" className="block text-[11px] text-[#8c92a0]">
-              Analysis prompt guidance
+              Optional analysis prompt guidance
             </label>
             <textarea
               id="ai-guidance"
               rows={2}
               value={aiNotesPrompt}
               onChange={(e) => setAiNotesPrompt(e.target.value)}
+              placeholder={
+                activePlan?.floorRegionHint === 'left_ground_right_first'
+                  ? 'e.g. Left drawing is Ground Floor, Right drawing is First Floor.'
+                  : 'Optional note about scale, floor count, or illegible room labels.'
+              }
               className="mt-1 w-full rounded border border-[#2d323e] bg-[#0e1015] px-3 py-1.5 text-[12px]"
             />
           </div>
@@ -259,6 +361,9 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#252934] px-4 py-3">
             <h2 className="text-[13px] font-medium text-[#eceae4]">
               Reconstructed Canonical Geometry
+              <span className="ml-2 font-mono text-[10px] text-[#7e8594]">
+                {project.building.id}
+              </span>
             </h2>
             <div className="flex items-center gap-1 rounded border border-[#252934] bg-[#0e1015] p-0.5">
               {project.building.floors.map((f, idx) => (
@@ -279,13 +384,17 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
             </div>
           </div>
           <div className="h-[360px] w-full">
-            {floor && (
+            {floor && floor.rooms.length > 0 ? (
               <FloorPlanMiniPreview
                 floor={floor}
                 selectedRoomId={selectedRoomId}
                 onSelectRoom={setSelectedRoomId}
                 highlightProvenance={provenanceFilter}
               />
+            ) : (
+              <div className="flex h-full items-center justify-center p-6 text-center text-[12px] text-[#7e8594]">
+                No reconstructed rooms yet. Run Gemini Vision Analysis to extract rooms from this uploaded drawing.
+              </div>
             )}
           </div>
           {selectedRoom && (
@@ -385,7 +494,8 @@ export const AIArchitectView: React.FC<AIArchitectViewProps> = ({
             </span>
             <button
               type="submit"
-              className="rounded bg-[#c9a25e] px-4 py-2 text-[12px] font-semibold text-[#0b0c0f] hover:bg-[#d8b577] whitespace-nowrap"
+              disabled={allRooms.length === 0}
+              className="rounded bg-[#c9a25e] px-4 py-2 text-[12px] font-semibold text-[#0b0c0f] hover:bg-[#d8b577] disabled:opacity-50 whitespace-nowrap"
             >
               Apply Scale
             </button>

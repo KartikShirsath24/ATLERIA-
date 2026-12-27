@@ -71,6 +71,99 @@ export function computeRoomCentroid(room: Room): Point2D {
   return { x: b.centerX, z: b.centerZ };
 }
 
+export function pointToSegmentDistance(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-8) return distance2D(p, a);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.z - (a.z + t * dz));
+}
+
+export function isPointInPolygon(p: Point2D, polygon: Point2D[]): boolean {
+  if (polygon.length < 3) return false;
+  // Treat points sitting tightly on boundary edges as inside
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    if (pointToSegmentDistance(p, a, b) <= 0.04) return true;
+  }
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const zi = polygon[i].z;
+    const xj = polygon[j].x;
+    const zj = polygon[j].z;
+    const intersect =
+      zi > p.z !== zj > p.z && p.x < ((xj - xi) * (p.z - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function segmentsProperlyIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D, eps = 0.04): boolean {
+  const orient = (p: Point2D, q: Point2D, r: Point2D) =>
+    (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
+  const d1 = orient(a, b, c);
+  const d2 = orient(a, b, d);
+  const d3 = orient(c, d, a);
+  const d4 = orient(c, d, b);
+  if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))) {
+    return true;
+  }
+  return false;
+}
+
+export function collinearOverlapLength(a: Point2D, b: Point2D, c: Point2D, d: Point2D, distTol = 0.08): number {
+  const lenAB = distance2D(a, b);
+  const lenCD = distance2D(c, d);
+  if (lenAB < 0.05 || lenCD < 0.05) return 0;
+  const ux = (b.x - a.x) / lenAB;
+  const uz = (b.z - a.z) / lenAB;
+  const vx = (d.x - c.x) / lenCD;
+  const vz = (d.z - c.z) / lenCD;
+  // Must be parallel (|cross| < 0.05)
+  if (Math.abs(ux * vz - uz * vx) > 0.05) return 0;
+  // Distance from c and d to line AB
+  const perpC = Math.abs((c.x - a.x) * -uz + (c.z - a.z) * ux);
+  const perpD = Math.abs((d.x - a.x) * -uz + (d.z - a.z) * ux);
+  if (perpC > distTol || perpD > distTol) return 0;
+  const tC = (c.x - a.x) * ux + (c.z - a.z) * uz;
+  const tD = (d.x - a.x) * ux + (d.z - a.z) * uz;
+  const start = Math.max(0, Math.min(tC, tD));
+  const end = Math.min(lenAB, Math.max(tC, tD));
+  return Math.max(0, end - start);
+}
+
+/**
+ * Checks whether two room polygons share meaningful interior overlap (ignoring shared walls).
+ * Uses a conservative inset grid sampling inside the intersection of bounding boxes.
+ */
+export function computeRoomOverlapAreaApprox(polyA: Point2D[], polyB: Point2D[]): number {
+  const a = computeRoomBounds(polyA);
+  const b = computeRoomBounds(polyB);
+  const minX = Math.max(a.minX, b.minX) + 0.08;
+  const maxX = Math.min(a.maxX, b.maxX) - 0.08;
+  const minZ = Math.max(a.minZ, b.minZ) + 0.08;
+  const maxZ = Math.min(a.maxZ, b.maxZ) - 0.08;
+  if (maxX <= minX || maxZ <= minZ) return 0;
+
+  const cols = 10;
+  const rows = 10;
+  const dx = (maxX - minX) / cols;
+  const dz = (maxZ - minZ) / rows;
+  let insideCount = 0;
+  for (let ix = 0; ix < cols; ix++) {
+    for (let iz = 0; iz < rows; iz++) {
+      const pt = { x: minX + (ix + 0.5) * dx, z: minZ + (iz + 0.5) * dz };
+      if (isPointInPolygon(pt, polyA) && isPointInPolygon(pt, polyB)) {
+        insideCount++;
+      }
+    }
+  }
+  return Number((insideCount * dx * dz).toFixed(2));
+}
+
 /**
  * Splits a wall into exact solid, sill, and lintel rectangular segments so doors
  * and windows form clean physical cutouts with zero overlapping wall faces.

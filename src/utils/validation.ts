@@ -23,6 +23,7 @@ export const RoomTypeSchema = z.enum([
   'staircase',
   'corridor',
   'foyer',
+  'unclassified',
   'other',
 ]);
 
@@ -87,8 +88,10 @@ export const CreateProjectBodySchema = z.object({
 
 export const AnalyzePlanRequestSchema = z.object({
   projectId: z.string().min(1),
-  imageBase64: z.string().min(20),
-  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-  floorHint: z.enum(['full', 'left_ground_right_first', 'top_ground_bottom_first']).default('left_ground_right_first'),
-  userInstructions: z.string().max(1000).optional(),
+  uploadId: z.string().min(1).optional(),
+  imageBase64: z.string().min(20).optional(),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']).optional(),
+  floorHint: z.enum(['full', 'left_ground_right_first', 'top_ground_bottom_first']).default('full'),
+  userInstructions: z.string().max(1500).optional(),
+  pdfPage: z.number().int().min(1).max(100).optional(),
 });

@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { createSeedProject } from './src/data/seedProject.ts';
-import { Project, ProjectSummary } from './src/types/architecture.ts';
+import { Project, ProjectSummary, RenderJobRecord } from './src/types/architecture.ts';
 import { computeTotalBuildingArea } from './src/utils/geometryMath.ts';
 import {
   AiFloorAnalysisSchema,
@@ -13,8 +13,20 @@ import {
   CreateProjectBodySchema,
 } from './src/utils/validation.ts';
 import { convertAiAnalysisToBuilding } from './src/utils/aiToCanonical.ts';
+import { enrichBuildingRelationships, validateArchitecture } from './src/utils/architecturalValidator.ts';
 import { DEFAULT_MATERIALS, EXTERIOR_STYLE_PRESETS } from './src/data/materials.ts';
-import { generateBlenderPythonScript } from './src/utils/blenderExporter.ts';
+import {
+  createBlenderAdapter,
+  createUnavailableBlenderJobRecord,
+  getCyclesPresetParams,
+} from './src/adapters/blenderAdapter.ts';
+import { createHiggsfieldAdapter } from './src/adapters/higgsfieldAdapter.ts';
+import {
+  createRevisionedScenePayload,
+  getActiveRevisionInfo,
+  normalizeQualityTier,
+  stampBuildingRevision,
+} from './src/utils/sceneRevision.ts';
 
 dotenv.config();
 
@@ -22,6 +34,10 @@ const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const PROJECTS_FILE = path.resolve(DATA_DIR, 'projects.json');
+const RENDER_JOBS_FILE = path.resolve(DATA_DIR, 'render_jobs.json');
+
+const blenderAdapter = createBlenderAdapter(process.env.BLENDER_WORKER_URL);
+const higgsfieldAdapter = createHiggsfieldAdapter(process.env.HIGGSFIELD_API_KEY);
 
 function ensureStorage(): void {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -54,7 +70,28 @@ function writeProjects(projects: Project[]): void {
   fs.renameSync(tmpFile, PROJECTS_FILE);
 }
 
+function readRenderJobs(): RenderJobRecord[] {
+  ensureStorage();
+  try {
+    if (fs.existsSync(RENDER_JOBS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(RENDER_JOBS_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed as RenderJobRecord[];
+    }
+  } catch (err) {
+    console.error('Failed reading render jobs store:', err);
+  }
+  return [];
+}
+
+function writeRenderJobs(jobs: RenderJobRecord[]): void {
+  ensureStorage();
+  const tmpFile = `${RENDER_JOBS_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(jobs.slice(0, 100), null, 2), 'utf-8');
+  fs.renameSync(tmpFile, RENDER_JOBS_FILE);
+}
+
 function toSummary(p: Project): ProjectSummary {
+  const rev = getActiveRevisionInfo(p.building);
   return {
     id: p.id,
     name: p.name,
@@ -62,6 +99,8 @@ function toSummary(p: Project): ProjectSummary {
     buildingType: p.building.buildingType,
     floorCount: p.building.floors.length,
     totalAreaSqm: computeTotalBuildingArea(p.building),
+    revisionNumber: rev.revision,
+    revisionId: rev.revisionId,
     status: p.status,
     thumbnailUrl: p.renders[0]?.dataUrl ?? p.thumbnailUrl,
     lastModified: p.lastModified,
@@ -131,6 +170,7 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                     'staircase',
                     'corridor',
                     'foyer',
+                    'unclassified',
                     'other',
                   ],
                 },
@@ -183,22 +223,24 @@ async function startServer() {
       res.status(404).json({ error: 'File not found' });
       return;
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(resolved);
   });
 
   app.get('/api/integrations/status', (_req: Request, res: Response) => {
+    const bw = blenderAdapter.getWorkerStatus();
+    const hf = higgsfieldAdapter.getStatus();
     res.json({
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
-      blenderWorker: {
-        enabled: Boolean(process.env.BLENDER_WORKER_URL),
-        status: process.env.BLENDER_WORKER_URL ? 'connected' : 'offline_export_ready',
-        note: 'Blender Python (.py) and GLB export work locally without requiring a Blender worker.',
+      threeJs: {
+        enabled: true,
+        status: 'active',
+        presets: ['draft', 'high', 'preview'],
+        note: 'Hardware-adaptive real-time WebGL PBR engine active locally in browser.',
       },
-      higgsfield: {
-        enabled: Boolean(process.env.HIGGSFIELD_API_KEY),
-        status: process.env.HIGGSFIELD_API_KEY ? 'configured' : 'disabled',
-        note: 'Optional video generation module — disabled until configured in server environment.',
-      },
+      blenderWorker: bw,
+      higgsfield: hf,
     });
   });
 
@@ -214,7 +256,14 @@ async function startServer() {
       res.status(404).json({ error: 'Project not found' });
       return;
     }
-    res.json({ project });
+    // Ensure legacy saved projects carry enriched wallIds, openingIds, and room dimensions
+    const needsEnrich = project.building.floors.some((f) =>
+      f.rooms.some((r) => !r.dimensions || !r.wallIds || !r.openingIds),
+    );
+    const enrichedProject = needsEnrich
+      ? { ...project, building: enrichBuildingRelationships(project.building) }
+      : project;
+    res.json({ project: enrichedProject });
   });
 
   app.post('/api/projects', (req: Request, res: Response) => {
@@ -227,6 +276,7 @@ async function startServer() {
     const now = new Date().toISOString();
     const ext = EXTERIOR_STYLE_PRESETS.contemporary_indian;
     const floorCount = parsed.data.floors ?? 1;
+    const emptyForUpload = Boolean(req.body?.emptyForUpload);
     const newProject: Project = {
       id: `proj-${crypto.randomUUID().slice(0, 8)}`,
       name: parsed.data.name,
@@ -243,16 +293,18 @@ async function startServer() {
         buildingType: parsed.data.buildingType || 'Residential House',
         architecturalStyle: 'Contemporary Indian',
         units: 'metric',
-        footprint: { width: 10, depth: 9 },
-        plotDimensions: { width: 16.5, depth: 17.5 },
-        floors: Array.from({ length: floorCount }).map((_, idx) => ({
+        footprint: emptyForUpload ? { width: 0, depth: 0 } : { width: 10, depth: 9 },
+        plotDimensions: emptyForUpload ? { width: 14, depth: 14 } : { width: 16.5, depth: 17.5 },
+        floors: Array.from({ length: emptyForUpload ? 1 : floorCount }).map((_, idx) => ({
           id: `floor-${idx}`,
           name: idx === 0 ? 'Ground Floor' : `Floor ${idx}`,
           level: idx,
           elevation: idx * 3.32,
           height: 3.1,
           slabThickness: 0.22,
-          rooms: [
+          rooms: emptyForUpload
+            ? []
+            : [
             {
               id: `f${idx}-living`,
               name: idx === 0 ? 'Living Space' : 'Family Lounge',
@@ -274,7 +326,9 @@ async function startServer() {
               notes: 'Initial starter envelope — upload a floor plan to reconstruct actual rooms.',
             },
           ],
-          walls: [
+          walls: emptyForUpload
+            ? []
+            : [
             {
               id: `f${idx}-w-n`,
               floorId: `floor-${idx}`,
@@ -385,13 +439,16 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid update body' });
       return;
     }
-    const updated: Project = {
-      ...projects[idx],
-      ...incoming,
-      id: projects[idx].id,
-      createdAt: projects[idx].createdAt,
-      lastModified: new Date().toISOString(),
-    };
+    const updated = stampBuildingRevision(
+      {
+        ...projects[idx],
+        ...incoming,
+        id: projects[idx].id,
+        createdAt: projects[idx].createdAt,
+        lastModified: new Date().toISOString(),
+      },
+      'Updated architectural scene',
+    );
     projects[idx] = updated;
     writeProjects(projects);
     res.json({ project: updated });
@@ -453,12 +510,48 @@ async function startServer() {
       return;
     }
     const buffer = Buffer.from(dataBase64, 'base64');
+    if (buffer.length < 32) {
+      res.status(400).json({ error: 'Uploaded file appears empty or corrupted.' });
+      return;
+    }
     if (buffer.length > 12 * 1024 * 1024) {
       res.status(413).json({ error: 'File exceeds 12 MB limit.' });
       return;
     }
-    const ext = path.extname(String(fileName)).replace(/[^a-zA-Z0-9.]/g, '') || '.png';
-    const storedName = `${id}-${crypto.randomUUID().slice(0, 8)}${ext}`;
+    // Validate binary magic headers for image and PDF uploads
+    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isWebp = buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+    const isPdf = buffer.toString('ascii', 0, 4) === '%PDF';
+    if (mimeType === 'image/png' && !isPng) {
+      res.status(400).json({ error: 'File does not contain valid PNG image data.' });
+      return;
+    }
+    if (mimeType === 'image/jpeg' && !isJpg) {
+      res.status(400).json({ error: 'File does not contain valid JPEG image data.' });
+      return;
+    }
+    if (mimeType === 'image/webp' && !isWebp) {
+      res.status(400).json({ error: 'File does not contain valid WebP image data.' });
+      return;
+    }
+    if (mimeType === 'application/pdf' && !isPdf) {
+      res.status(400).json({ error: 'File does not contain valid PDF document data.' });
+      return;
+    }
+
+    const rawExt = path.extname(String(fileName)).toLowerCase().replace(/[^a-z0-9.]/g, '');
+    const safeExt =
+      mimeType === 'application/pdf'
+        ? '.pdf'
+        : mimeType === 'image/jpeg'
+          ? '.jpg'
+          : mimeType === 'image/webp'
+            ? '.webp'
+            : mimeType === 'image/png'
+              ? '.png'
+              : rawExt || '.dxf';
+    const storedName = `${id}-${crypto.randomUUID().slice(0, 8)}${safeExt}`;
     const targetPath = path.resolve(UPLOADS_DIR, storedName);
     if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
       res.status(400).json({ error: 'Invalid filename' });
@@ -467,6 +560,7 @@ async function startServer() {
     fs.writeFileSync(targetPath, buffer);
     const asset = {
       id: `plan-${crypto.randomUUID().slice(0, 8)}`,
+      projectId: id,
       fileName: String(fileName).slice(0, 120),
       mimeType,
       dataUrl: `/api/uploads/${storedName}`,
@@ -479,12 +573,73 @@ async function startServer() {
       rotationDeg: 0,
       brightness: 100,
       contrast: 100,
+      pdfPage: mimeType === 'application/pdf' ? Math.max(1, Number(req.body?.pdfPage) || 1) : undefined,
+      processingStatus: 'preparing' as const,
       uploadedAt: new Date().toISOString(),
     };
     projects[idx].uploadedPlans.push(asset);
+    if (mimeType.startsWith('image/')) {
+      projects[idx].thumbnailUrl = asset.dataUrl;
+    }
     projects[idx].lastModified = new Date().toISOString();
     writeProjects(projects);
     res.status(201).json({ asset, project: projects[idx] });
+  });
+
+  // Upload custom GLB/GLTF 3D furniture asset safely into UPLOADS_DIR
+  app.post('/api/projects/:id/upload-glb', (req: Request, res: Response) => {
+    const id = safeId(String(req.params.id));
+    const projects = readProjects();
+    if (!projects.some((p) => p.id === id)) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    const { fileName, dataBase64 } = req.body ?? {};
+    if (typeof fileName !== 'string' || typeof dataBase64 !== 'string' || dataBase64.length < 16) {
+      res.status(400).json({ error: 'Invalid GLB/GLTF upload payload.' });
+      return;
+    }
+    const rawExt = path.extname(fileName).toLowerCase();
+    if (rawExt !== '.glb' && rawExt !== '.gltf') {
+      res.status(400).json({ error: 'Only .glb and .gltf 3D model files are supported.' });
+      return;
+    }
+    const buffer = Buffer.from(dataBase64, 'base64');
+    if (buffer.length < 12 || buffer.length > 15 * 1024 * 1024) {
+      res.status(buffer.length > 15 * 1024 * 1024 ? 413 : 400).json({
+        error: buffer.length > 15 * 1024 * 1024 ? '3D model exceeds 15 MB limit.' : 'Invalid or empty 3D model file.',
+      });
+      return;
+    }
+    if (rawExt === '.glb') {
+      // Binary glTF files must start with ASCII magic 'glTF' (0x46546C67 LE)
+      if (buffer.readUInt32LE(0) !== 0x46546c67) {
+        res.status(400).json({ error: 'Invalid GLB file header.' });
+        return;
+      }
+    } else {
+      try {
+        const parsedGltf = JSON.parse(buffer.toString('utf8'));
+        if (!parsedGltf || typeof parsedGltf !== 'object' || !parsedGltf.asset) {
+          res.status(400).json({ error: 'Invalid GLTF JSON structure (missing asset header).' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'Invalid GLTF JSON encoding.' });
+        return;
+      }
+    }
+    const storedName = `${id}-asset-${crypto.randomUUID().slice(0, 8)}${rawExt}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid filename' });
+      return;
+    }
+    fs.writeFileSync(targetPath, buffer);
+    res.status(201).json({
+      url: `/api/uploads/${storedName}`,
+      fileName: path.basename(fileName).slice(0, 120),
+    });
   });
 
   // Real server-side Gemini Vision architectural floor plan analysis
@@ -502,7 +657,7 @@ async function startServer() {
       return;
     }
 
-    const { projectId, imageBase64, mimeType, floorHint, userInstructions } = parsed.data;
+    const { projectId, uploadId, imageBase64, mimeType, floorHint, userInstructions, pdfPage } = parsed.data;
     const projects = readProjects();
     const idx = projects.findIndex((p) => p.id === safeId(projectId));
     if (idx === -1) {
@@ -510,32 +665,89 @@ async function startServer() {
       return;
     }
 
+    // Resolve the EXACT uploaded plan asset (by uploadId, or latest uploaded plan — NEVER index 0 demo plan!)
+    const plans = projects[idx].uploadedPlans;
+    const assetIdx = uploadId
+      ? plans.findIndex((p) => p.id === uploadId)
+      : plans.length > 0
+        ? plans.length - 1
+        : -1;
+    const targetAsset = assetIdx >= 0 ? plans[assetIdx] : undefined;
+
+    let resolvedBase64 = imageBase64 || '';
+    let resolvedMime: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | undefined = mimeType;
+
+    // Prefer reading the actual newly uploaded file directly from server storage to eliminate stale/cached client payloads
+    if (targetAsset?.serverPath) {
+      const safeName = path.basename(targetAsset.serverPath);
+      const diskPath = path.resolve(UPLOADS_DIR, safeName);
+      if (diskPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(diskPath)) {
+        const diskBytes = fs.readFileSync(diskPath);
+        resolvedBase64 = diskBytes.toString('base64');
+        if (
+          targetAsset.mimeType === 'image/png' ||
+          targetAsset.mimeType === 'image/jpeg' ||
+          targetAsset.mimeType === 'image/webp' ||
+          targetAsset.mimeType === 'application/pdf'
+        ) {
+          resolvedMime = targetAsset.mimeType;
+        }
+      }
+    }
+
+    if (!resolvedBase64 || resolvedBase64.length < 20 || !resolvedMime) {
+      res.status(400).json({
+        error: 'No valid uploaded floor plan image or PDF found to analyze. Please upload a PNG, JPG, WebP, or PDF file.',
+      });
+      return;
+    }
+
+    if (targetAsset) {
+      targetAsset.processingStatus = 'analyzing';
+      targetAsset.processingError = undefined;
+      writeProjects(projects);
+    }
+
     const regionPrompt =
       floorHint === 'left_ground_right_first'
         ? 'IMPORTANT: This drawing contains TWO floor plans side by side. The LEFT drawing is GROUND FLOOR (level 0). The RIGHT drawing is FIRST FLOOR (level 1). Reconstruct BOTH floors cleanly and align the staircase x, z coordinates vertically across both floors.'
         : floorHint === 'top_ground_bottom_first'
           ? 'This drawing contains Ground Floor on top (level 0) and First Floor below (level 1). Reconstruct both with aligned staircases.'
-          : 'Analyze the visible floor plan layout(s) and return every clearly readable floor.';
+          : resolvedMime === 'application/pdf'
+            ? `This is an architectural PDF document. Focus primarily on page ${pdfPage ?? targetAsset?.pdfPage ?? 1} and extract every clearly legible floor layout.`
+            : 'Analyze the visible floor plan layout(s) strictly from this uploaded image and return every clearly readable floor.';
 
     try {
+      const mediaBlock =
+        resolvedMime === 'application/pdf'
+          ? {
+              type: 'document' as const,
+              mime_type: 'application/pdf' as const,
+              data: resolvedBase64,
+            }
+          : {
+              type: 'image' as const,
+              mime_type: resolvedMime,
+              data: resolvedBase64,
+            };
+
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
-        system_instruction: `You are ALTERIA 2.0's architectural floor-plan reconstruction engine. Interpret uploaded 2D architectural drawings into clean, non-overlapping rectangular room layouts in a unified metric-like proportional coordinate system (X right, Z south/down, starting near 0,0, typical residential building footprint around 9-13m wide by 9-14m deep).
+        system_instruction: `You are ALTERIA 2.0's architectural floor-plan reconstruction engine. Interpret ONLY the attached uploaded 2D architectural drawing into clean, non-overlapping rectangular room layouts in a unified metric-like proportional coordinate system (X right, Z south/down, starting near 0,0).
 Rules:
-1. Never invent exact real-world dimensions when text is unreadable — preserve relative proportions honestly and explain this in scaleWarning.
-2. Mark directly legible labels/rooms as "detected", inferred spaces/openings as "inferred", and ambiguous elements as "unknown".
-3. Ensure rooms pack edge-to-edge along shared walls so wall reconstruction creates coherent connectivity.
-4. Keep staircase x, z, width, length identical across floors when the same vertical core serves both levels.`,
+1. NEVER reuse generic templates or invent bedrooms, toilets, kitchens, balconies, or room labels not visible in THIS specific drawing.
+2. Count the exact number of floors shown in THIS drawing (single-floor plans MUST return exactly 1 floor; two-floor plans MUST return 2 floors).
+3. If a room label or boundary is unclear, set name to "Unclassified Room", type to "unclassified", source to "unknown", and confidence below 0.5.
+4. Preserve the actual aspect ratio and room count of THIS specific uploaded drawing. Do NOT claim exact real-world dimensions when text is unreadable — explain uncertainty in scaleWarning.
+5. Mark directly legible labels/rooms as "detected", reasonably inferred openings as "inferred", and ambiguous elements as "unknown".
+6. Pack adjacent rooms edge-to-edge along shared walls with no gaps or overlaps so wall reconstruction is coherent.
+7. Include staircase position ONLY if a staircase is actually visible in the drawing; align x, z, width, length vertically across floors.`,
         input: [
-          {
-            type: 'image',
-            mime_type: mimeType,
-            data: imageBase64,
-          },
+          mediaBlock,
           {
             type: 'text',
-            text: `${regionPrompt}\n${userInstructions ? `User guidance: ${userInstructions}` : ''}\nReturn structured JSON matching the schema.`,
+            text: `${regionPrompt}\nSource file: ${targetAsset?.fileName ?? 'uploaded_plan'}\n${userInstructions ? `User guidance: ${userInstructions}` : ''}\nReturn structured JSON matching the schema.`,
           },
         ],
         response_format: {
@@ -547,36 +759,316 @@ Rules:
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
-        res.status(502).json({ error: 'Gemini returned an empty response for this floor plan.' });
-        return;
+        throw new Error('Gemini returned an empty response for this floor plan.');
       }
 
       const jsonObj = JSON.parse(rawText);
       const validated = AiFloorAnalysisSchema.safeParse(jsonObj);
       if (!validated.success) {
-        res.status(502).json({
-          error: 'AI response did not satisfy canonical architectural JSON schema.',
-          details: validated.error.flatten(),
-        });
-        return;
+        throw new Error('AI response did not satisfy canonical architectural JSON schema.');
       }
 
-      const reconstructed = convertAiAnalysisToBuilding(validated.data, projects[idx].building.id);
-      projects[idx].building = reconstructed;
-      projects[idx].status = 'needs_calibration';
-      projects[idx].aiNotes = validated.data.notes;
-      projects[idx].lastAiAnalyzedAt = new Date().toISOString();
-      projects[idx].lastModified = new Date().toISOString();
+      // Generate a brand-new building ID so Three.js always disposes previous geometry and builds fresh!
+      const freshBuildingId = `bldg-${crypto.randomUUID().slice(0, 8)}`;
+      const reconstructed = convertAiAnalysisToBuilding(validated.data, freshBuildingId);
+      const validationReport = validateArchitecture(reconstructed);
+
+      const nextPlans = projects[idx].uploadedPlans.map((p, pIdx) =>
+        pIdx === assetIdx
+          ? {
+              ...p,
+              processingStatus: 'completed' as const,
+              processingError: undefined,
+            }
+          : p,
+      );
+
+      const updatedProject = stampBuildingRevision(
+        {
+          ...projects[idx],
+          uploadedPlans: nextPlans,
+          building: reconstructed,
+          status: 'needs_calibration',
+          renders: [], // Clear previous building renders so stale previews never show for a newly reconstructed building
+          thumbnailUrl: targetAsset?.mimeType.startsWith('image/') ? targetAsset.dataUrl : projects[idx].thumbnailUrl,
+          aiNotes: [
+            `Source drawing: ${targetAsset?.fileName ?? 'uploaded file'} (${targetAsset?.id ?? 'direct'})`,
+            ...validated.data.notes,
+          ],
+          lastAiAnalyzedAt: new Date().toISOString(),
+          lastModified: new Date().toISOString(),
+        },
+        `Reconstructed from uploaded plan ${targetAsset?.fileName ?? ''} (${targetAsset?.id ?? 'upload'})`,
+      );
+
+      if (assetIdx >= 0) {
+        updatedProject.uploadedPlans[assetIdx] = {
+          ...updatedProject.uploadedPlans[assetIdx],
+          analyzedRevisionId: updatedProject.building.revisionId,
+        };
+      }
+
+      projects[idx] = updatedProject;
       writeProjects(projects);
 
       res.json({
         analysis: validated.data,
-        project: projects[idx],
+        project: updatedProject,
+        uploadId: targetAsset?.id,
+        revisionId: updatedProject.building.revisionId,
+        validation: validationReport,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected Gemini API error';
-      res.status(500).json({ error: msg });
+      if (targetAsset) {
+        const refreshed = readProjects();
+        const rIdx = refreshed.findIndex((p) => p.id === safeId(projectId));
+        if (rIdx >= 0) {
+          const pIdx = refreshed[rIdx].uploadedPlans.findIndex((p) => p.id === targetAsset.id);
+          if (pIdx >= 0) {
+            refreshed[rIdx].uploadedPlans[pIdx].processingStatus = 'failed';
+            refreshed[rIdx].uploadedPlans[pIdx].processingError = msg;
+            writeProjects(refreshed);
+          }
+        }
+      }
+      res.status(502).json({ error: msg, uploadId: targetAsset?.id });
     }
+  });
+
+  // Render job tracking across Three.js real-time captures and Blender Cycles external worker
+  app.get('/api/render/jobs', (req: Request, res: Response) => {
+    const projectId = typeof req.query.projectId === 'string' ? safeId(req.query.projectId) : '';
+    const jobs = readRenderJobs();
+    res.json({
+      jobs: projectId ? jobs.filter((j) => j.projectId === projectId) : jobs,
+    });
+  });
+
+  app.get('/api/render/jobs/:jobId', (req: Request, res: Response) => {
+    const jobId = safeId(String(req.params.jobId));
+    const job = readRenderJobs().find((j) => j.id === jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Render job not found' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.post('/api/render/jobs', async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const projectId = safeId(String(body.projectId || ''));
+    const project = readProjects().find((p) => p.id === projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+
+    const rev = getActiveRevisionInfo(project.building);
+    const engine = body.engine === 'blender_cycles' ? 'blender_cycles' : 'threejs';
+    const quality = normalizeQualityTier(body.quality);
+    const purpose = typeof body.purpose === 'string' ? body.purpose : 'exterior_arch';
+    const outputFormat = body.outputFormat === 'jpeg' ? 'jpeg' : 'png';
+    const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 120) : 'Studio Render';
+    const now = new Date().toISOString();
+
+    if (engine === 'threejs') {
+      const record: RenderJobRecord = {
+        id: `job-${Date.now().toString(36)}`,
+        projectId: project.id,
+        revisionId: rev.revisionId,
+        revisionNumber: rev.revision,
+        label,
+        engine: 'threejs',
+        purpose: purpose as RenderJobRecord['purpose'],
+        quality,
+        status: 'completed',
+        floorId: typeof body.floorId === 'string' ? body.floorId : undefined,
+        roomId: typeof body.roomId === 'string' ? body.roomId : undefined,
+        cameraId: typeof body.cameraId === 'string' ? body.cameraId : undefined,
+        cameraName: typeof body.cameraName === 'string' ? body.cameraName : undefined,
+        lightingMood: project.building.lighting.mood,
+        resolution: typeof body.resolution === 'string' ? body.resolution : 'Viewport native',
+        outputFormat,
+        outputUrl: typeof body.outputUrl === 'string' ? body.outputUrl : undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const jobs = [record, ...readRenderJobs()];
+      writeRenderJobs(jobs);
+      res.status(201).json({ job: record });
+      return;
+    }
+
+    // Offline Blender Cycles path — strictly never simulates a completed render when unconfigured
+    const params = getCyclesPresetParams(quality);
+    const bwStatus = blenderAdapter.getWorkerStatus();
+    if (!bwStatus.enabled) {
+      const unavailable = createUnavailableBlenderJobRecord(
+        project.id,
+        rev.revisionId,
+        rev.revision,
+        label,
+        purpose as RenderJobRecord['purpose'],
+        quality,
+        project.building.lighting.mood,
+        `${params.resolutionX}×${params.resolutionY}`,
+        params.samples,
+        outputFormat,
+        typeof body.cameraId === 'string' ? body.cameraId : undefined,
+        typeof body.cameraName === 'string' ? body.cameraName : undefined,
+        typeof body.floorId === 'string' ? body.floorId : undefined,
+        typeof body.roomId === 'string' ? body.roomId : undefined,
+      );
+      const jobs = [unavailable, ...readRenderJobs()];
+      writeRenderJobs(jobs);
+      res.status(503).json({
+        error: bwStatus.note,
+        job: unavailable,
+      });
+      return;
+    }
+
+    // Configured external worker contract dispatch
+    const workerUrl = (process.env.BLENDER_WORKER_URL || '').trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(workerUrl)) {
+      res.status(500).json({ error: 'BLENDER_WORKER_URL must begin with http:// or https://.' });
+      return;
+    }
+    const scene = createRevisionedScenePayload(project);
+    const camera = scene.cameras.find((c) => c.id === body.cameraId) ?? scene.cameras[0];
+    const requestPayload = blenderAdapter.buildJobRequest(project, {
+      purpose: purpose as RenderJobRecord['purpose'],
+      qualityTier: quality,
+      camera,
+      outputFormat,
+      glbInputUrl: typeof body.glbInputUrl === 'string' ? body.glbInputUrl : undefined,
+    });
+
+    try {
+      const workerRes = await fetch(`${workerUrl}/v1/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job: requestPayload, scene }),
+      });
+      if (!workerRes.ok) {
+        throw new Error(`Blender worker returned HTTP ${workerRes.status}`);
+      }
+      const queued: RenderJobRecord = {
+        id: requestPayload.jobId,
+        projectId: project.id,
+        revisionId: rev.revisionId,
+        revisionNumber: rev.revision,
+        label,
+        engine: 'blender_cycles',
+        purpose: purpose as RenderJobRecord['purpose'],
+        quality,
+        status: 'queued',
+        floorId: typeof body.floorId === 'string' ? body.floorId : undefined,
+        roomId: typeof body.roomId === 'string' ? body.roomId : undefined,
+        cameraId: camera?.id,
+        cameraName: camera?.name,
+        lightingMood: project.building.lighting.mood,
+        resolution: `${params.resolutionX}×${params.resolutionY}`,
+        samples: params.samples,
+        outputFormat,
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeRenderJobs([queued, ...readRenderJobs()]);
+      res.status(202).json({ job: queued });
+    } catch (err) {
+      const failed: RenderJobRecord = {
+        id: requestPayload.jobId,
+        projectId: project.id,
+        revisionId: rev.revisionId,
+        revisionNumber: rev.revision,
+        label,
+        engine: 'blender_cycles',
+        purpose: purpose as RenderJobRecord['purpose'],
+        quality,
+        status: 'failed',
+        lightingMood: project.building.lighting.mood,
+        resolution: `${params.resolutionX}×${params.resolutionY}`,
+        samples: params.samples,
+        outputFormat,
+        errorMessage: err instanceof Error ? err.message : 'Unable to reach Blender worker',
+        createdAt: now,
+        updatedAt: now,
+      };
+      writeRenderJobs([failed, ...readRenderJobs()]);
+      res.status(502).json({ error: failed.errorMessage, job: failed });
+    }
+  });
+
+  app.delete('/api/render/jobs/:jobId', (req: Request, res: Response) => {
+    const jobId = safeId(String(req.params.jobId));
+    const next = readRenderJobs().filter((j) => j.id !== jobId);
+    writeRenderJobs(next);
+    res.json({ ok: true });
+  });
+
+  // Optional Higgsfield video generation contract (strictly disabled without server env key)
+  app.post('/api/video/jobs', async (req: Request, res: Response) => {
+    const hf = higgsfieldAdapter.getStatus();
+    if (!hf.enabled) {
+      res.status(503).json({
+        error: hf.note,
+        status: 'disabled',
+      });
+      return;
+    }
+    const body = req.body ?? {};
+    const projectId = safeId(String(body.projectId || ''));
+    const project = readProjects().find((p) => p.id === projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    const rev = getActiveRevisionInfo(project.building);
+    const job = await higgsfieldAdapter.submitVideoJob({
+      projectId: project.id,
+      revisionId: rev.revisionId,
+      prompt: String(body.prompt || 'Architectural showcase walkthrough').slice(0, 400),
+      sourceImageUrl: typeof body.sourceImageUrl === 'string' ? body.sourceImageUrl : undefined,
+      durationSec: body.durationSec === 6 || body.durationSec === 8 ? body.durationSec : 4,
+      aspectRatio: body.aspectRatio === '9:16' || body.aspectRatio === '1:1' ? body.aspectRatio : '16:9',
+      cameraMotion: 'slow_dolly_in',
+    });
+    res.status(501).json({ error: job.errorMessage, job });
+  });
+
+  app.get('/api/blender/bundle/:id', (req: Request, res: Response) => {
+    const id = safeId(String(req.params.id));
+    const project = readProjects().find((p) => p.id === id);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    const quality = normalizeQualityTier(String(req.query.quality || project.building.renderQuality));
+    const purpose = (typeof req.query.purpose === 'string' ? req.query.purpose : 'exterior_arch') as RenderJobRecord['purpose'];
+    const outputFormat = req.query.format === 'jpeg' ? 'jpeg' : 'png';
+    const cameraId = typeof req.query.cameraId === 'string' ? req.query.cameraId : undefined;
+
+    const scene = createRevisionedScenePayload(project);
+    const camera = scene.cameras.find((c) => c.id === cameraId) ?? scene.cameras[0];
+    const job = blenderAdapter.buildJobRequest(project, {
+      purpose,
+      qualityTier: quality,
+      camera,
+      outputFormat,
+    });
+    const pythonScript = blenderAdapter.generatePythonScript(scene, job);
+    res.json({
+      schemaVersion: '2.0',
+      revisionId: scene.revisionId,
+      revision: scene.revision,
+      checksum: scene.checksum,
+      workerStatus: blenderAdapter.getWorkerStatus(),
+      job,
+      pythonScript,
+      scene,
+    });
   });
 
   app.get('/api/blender/script/:id', (req: Request, res: Response) => {
@@ -586,11 +1078,18 @@ Rules:
       res.status(404).json({ error: 'Project not found' });
       return;
     }
-    const script = generateBlenderPythonScript(project.building, project.name, project.customMaterials);
+    const scene = createRevisionedScenePayload(project);
+    const job = blenderAdapter.buildJobRequest(project, {
+      purpose: 'exterior_arch',
+      qualityTier: normalizeQualityTier(project.building.renderQuality),
+      camera: scene.cameras[0],
+      outputFormat: 'png',
+    });
+    const script = blenderAdapter.generatePythonScript(scene, job);
     res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_blender.py"`,
+      `attachment; filename="${job.scriptFilename}"`,
     );
     res.send(script);
   });

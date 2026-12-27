@@ -8,6 +8,7 @@ import {
   Staircase,
   Wall,
 } from '../types/architecture';
+import { enrichBuildingRelationships } from './architecturalValidator';
 import { autoFurnishFloor } from './autoFurnish';
 import {
   computePolygonArea,
@@ -70,19 +71,30 @@ export function convertAiAnalysisToBuilding(
         { x: r.x + r.width, z: r.z + r.depth },
         { x: r.x, z: r.z + r.depth },
       ];
+      const safeType = r.type === 'other' && r.source === 'unknown' ? 'unclassified' : r.type;
+      const safeName =
+        safeType === 'unclassified' || !r.name.trim()
+          ? 'Unclassified Room'
+          : r.name.trim();
       return {
         id: `${floorId}-room-${rIdx}`,
-        name: r.name,
-        type: r.type,
+        name: safeName,
+        type: safeType,
         floorId,
         boundary,
         area: Number(computePolygonArea(boundary).toFixed(2)),
+        dimensions: {
+          width: Number(r.width.toFixed(2)),
+          depth: Number(r.depth.toFixed(2)),
+        },
         height: defaultFloorHeight,
         connectedRooms: [],
-        floorMaterialId: pickFloorMaterial(r.type),
+        wallIds: [],
+        openingIds: [],
+        floorMaterialId: pickFloorMaterial(safeType),
         wallMaterialId: 'mat-paint-ivory-int',
         confidence: r.confidence,
-        source: r.source,
+        source: safeType === 'unclassified' ? 'unknown' : r.source,
         notes: r.notes,
       };
     });
@@ -100,20 +112,22 @@ export function convertAiAnalysisToBuilding(
 
     const sides: Array<'north' | 'south' | 'east' | 'west'> = ['north', 'east', 'south', 'west'];
     rooms.forEach((room) => {
-      for (let i = 0; i < 4; i++) {
+      const n = room.boundary.length;
+      for (let i = 0; i < n; i++) {
         const a = room.boundary[i];
-        const b = room.boundary[(i + 1) % 4];
+        const b = room.boundary[(i + 1) % n];
         const key = edgeKey(a.x, a.z, b.x, b.z);
+        const sideHint = sides[i % sides.length];
         const existing = edgeCounts.get(key);
         if (existing) {
           existing.count += 1;
-          existing.sideHints.push({ roomName: room.name, side: sides[i] });
+          existing.sideHints.push({ roomName: room.name, side: sideHint });
         } else {
           edgeCounts.set(key, {
             start: a,
             end: b,
             count: 1,
-            sideHints: [{ roomName: room.name, side: sides[i] }],
+            sideHints: [{ roomName: room.name, side: sideHint }],
           });
         }
       }
@@ -279,11 +293,12 @@ export function convertAiAnalysisToBuilding(
     renderQuality: 'high',
   };
 
-  building.footprint = recalculateBuildingFootprint(building);
-  building.plotDimensions = {
-    width: Number((building.footprint.width + 6.5).toFixed(2)),
-    depth: Number((building.footprint.depth + 8.5).toFixed(2)),
+  const enriched = enrichBuildingRelationships(building);
+  enriched.footprint = recalculateBuildingFootprint(enriched);
+  enriched.plotDimensions = {
+    width: Number((enriched.footprint.width + 6.5).toFixed(2)),
+    depth: Number((enriched.footprint.depth + 8.5).toFixed(2)),
   };
 
-  return building;
+  return enriched;
 }

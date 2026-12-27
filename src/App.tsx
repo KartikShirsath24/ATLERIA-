@@ -80,8 +80,8 @@ export default function App() {
     setActiveProject(updated);
     if (!persist) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    setSaveNotice('Saving...');
     saveTimerRef.current = window.setTimeout(async () => {
+      setSaveNotice('Saving...');
       try {
         const saved = await saveProject(updated);
         setSummaries((prev) =>
@@ -104,10 +104,25 @@ export default function App() {
       } catch {
         setSaveNotice('Save failed');
       }
-    }, 320);
+    }, 450);
+  }, []);
+
+  const handleProjectCreated = useCallback(async (newProj: Project, nextRoute?: StudioRoute) => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setActiveProject(newProj);
+    const list = await fetchProjects();
+    setSummaries(list);
+    if (nextRoute) setRoute(nextRoute);
   }, []);
 
   const handleOpenProject = async (id: string, nextRoute: StudioRoute = 'studio_3d') => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     try {
       const proj = await fetchProject(id);
       setActiveProject(proj);
@@ -124,10 +139,7 @@ export default function App() {
     floors: number;
   }) => {
     const created = await createProject(payload);
-    const list = await fetchProjects();
-    setSummaries(list);
-    setActiveProject(created);
-    setRoute('upload');
+    await handleProjectCreated(created, 'upload');
   };
 
   const handleDuplicateProject = async (id: string) => {
@@ -242,12 +254,14 @@ export default function App() {
               {route === 'upload' && (
                 <UploadView
                   project={activeProject}
-                  onUpdateProject={(p) => handleUpdateProject(p, true)}
+                  onUpdateProject={handleUpdateProject}
+                  onProjectCreated={handleProjectCreated}
                   onNavigate={setRoute}
                 />
               )}
               {route === 'ai_architect' && (
                 <AIArchitectView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                   onNavigate={setRoute}
@@ -255,43 +269,52 @@ export default function App() {
               )}
               {route === 'studio_3d' && (
                 <Studio3DView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
               {route === 'interior' && (
                 <InteriorStudioView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
               {route === 'exterior' && (
                 <ExteriorStudioView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
               {route === 'materials' && (
                 <MaterialLibraryView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
               {route === 'assets' && (
                 <AssetLibraryView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
               {route === 'render' && (
                 <RenderStudioView
+                  key={activeProject.id}
                   project={activeProject}
+                  projects={summaries}
+                  onSwitchProject={(id) => handleOpenProject(id, 'render')}
                   onUpdateProject={handleUpdateProject}
                 />
               )}
-              {route === 'export' && <ExportCenterView project={activeProject} />}
+              {route === 'export' && <ExportCenterView key={activeProject.id} project={activeProject} />}
               {route === 'settings' && (
                 <SettingsView
+                  key={activeProject.id}
                   project={activeProject}
                   onUpdateProject={handleUpdateProject}
                 />

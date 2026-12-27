@@ -3,13 +3,18 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import {
+  CameraPreset,
   CanonicalBuilding,
+  CanonicalQualityTier,
   LightingMood,
   MaterialSpec,
+  RendererHardwareProfile,
   RenderQualityPreset,
 } from '../types/architecture';
-import { buildCanonicalBuildingScene, BuiltBuildingResult } from './buildingBuilder';
+import { fovToFocalLengthMm, normalizeQualityTier } from '../utils/sceneRevision';
+import { buildCanonicalBuildingScene, BuiltBuildingResult, disposeBuildingGroup } from './buildingBuilder';
 
 export type CameraMode = 'orbit' | 'aerial' | 'first_person' | 'third_person' | 'free';
 
@@ -54,13 +59,24 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function detectLowPowerDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const narrow = window.innerWidth < 768;
+  const lowCores = (navigator.hardwareConcurrency ?? 4) <= 4;
+  return coarse || narrow || lowCores;
+}
+
 export class AlteriaViewport {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
+  private bgColor = new THREE.Color('#131720');
+  private fogObj = new THREE.Fog('#131720', 38, 100);
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private pmremGenerator: THREE.PMREMGenerator;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
@@ -71,7 +87,9 @@ export class AlteriaViewport {
   private cutPlane: THREE.Plane;
   private maxAnisotropy: number;
   private isSoftwareGl: boolean;
-  private frameId = 0;
+  private isLowPower: boolean;
+  private rafId = 0;
+  private timeoutId = 0;
   private renderBusy = false;
   private renderDirty = false;
   private disposed = false;
@@ -83,8 +101,24 @@ export class AlteriaViewport {
   private pointer = new THREE.Vector2();
   private pointerDownPos = { x: 0, y: 0 };
 
+  // Pre-allocated temp vectors for zero-GC movement loop
+  private tmpForward = new THREE.Vector3();
+  private tmpRight = new THREE.Vector3();
+  private tmpDelta = new THREE.Vector3();
+  private tmpUp = new THREE.Vector3(0, 1, 0);
+
+  // Smart diff keys to avoid rebuilding 3D geometry on slider/toggle/selection changes
+  private lastGeometryKey = '';
+  private lastBuildingId = '';
+  private lastFocusKey = '';
+  private lastSunKey = '';
+  private lastQuality: CanonicalQualityTier | '' = '';
+  private lastPixelRatio = 0;
+  private gpuRendererName = 'WebGL Hardware';
+  private environmentSource: 'room_pmrem' | 'custom_hdri' = 'room_pmrem';
+
   // Smooth camera transition targets
-  private transitionGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private transitionGoal: { pos: THREE.Vector3; target: THREE.Vector3; fov?: number } | null = null;
   private lastTickTime = performance.now();
 
   constructor(
@@ -94,18 +128,25 @@ export class AlteriaViewport {
     this.container = container;
     this.onSelectCallback = onSelect;
     this.isSoftwareGl = detectSoftwareGl();
+    this.isLowPower = detectLowPowerDevice();
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
+      stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const initDpr = this.isSoftwareGl ? 1 : this.isLowPower ? Math.min(window.devicePixelRatio || 1, 1.25) : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(initDpr);
+    this.lastPixelRatio = initDpr;
+
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isLowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.localClippingEnabled = true;
 
     const w = Math.max(container.clientWidth, 320);
@@ -114,24 +155,36 @@ export class AlteriaViewport {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.dataset.testid = 'alteria-webgl-canvas';
     container.appendChild(this.renderer.domElement);
 
-    this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const hwAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.maxAnisotropy = this.isLowPower ? Math.min(2, hwAniso) : Math.min(4, hwAniso);
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      this.gpuRendererName = String(
+        gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || 'WebGL Renderer',
+      );
+    } catch {
+      this.gpuRendererName = this.isSoftwareGl ? 'Software WebGL' : 'Hardware WebGL';
+    }
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#131720');
-    this.scene.fog = new THREE.Fog('#131720', 36, 95);
+    this.scene.background = this.bgColor;
+    this.scene.fog = this.fogObj;
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
 
     this.camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 220);
     this.camera.position.set(21.5, 10.6, 26.8);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    this.controls.dampingFactor = 0.09;
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minDistance = 1.8;
     this.controls.maxDistance = 68;
@@ -152,7 +205,8 @@ export class AlteriaViewport {
     this.keyLight = new THREE.DirectionalLight('#ffecd0', 2.05);
     this.keyLight.position.set(18, 22, 16);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
+    const shadowRes = this.isLowPower ? 512 : 1024;
+    this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.keyLight.shadow.camera.near = 2;
     this.keyLight.shadow.camera.far = 70;
     this.keyLight.shadow.camera.left = -20;
@@ -168,11 +222,11 @@ export class AlteriaViewport {
     this.scene.add(this.rimLight);
 
     // Subtle architectural floor interior warm lights (max 3 unshadowed)
-    const pt1 = new THREE.PointLight('#ffdba1', 14, 14, 1.8);
+    const pt1 = new THREE.PointLight('#ffdba1', 8, 14, 1.8);
     pt1.position.set(5.0, 2.6, 6.2);
-    const pt2 = new THREE.PointLight('#ffdfaa', 12, 14, 1.8);
+    const pt2 = new THREE.PointLight('#ffdfaa', 8, 14, 1.8);
     pt2.position.set(5.2, 5.8, 5.4);
-    const pt3 = new THREE.PointLight('#ffdfa6', 9, 10, 1.8);
+    const pt3 = new THREE.PointLight('#ffdfa6', 6, 10, 1.8);
     pt3.position.set(5.2, 2.5, 10.6);
     this.interiorLights.push(pt1, pt2, pt3);
     this.scene.add(pt1, pt2, pt3);
@@ -266,33 +320,32 @@ export class AlteriaViewport {
       return false;
     }
     const speed = 6.5 * dt;
-    const forward = new THREE.Vector3();
-    this.camera.getWorldDirection(forward);
+    this.camera.getWorldDirection(this.tmpForward);
     if (this.cameraMode === 'first_person') {
-      forward.y = 0;
+      this.tmpForward.y = 0;
     }
-    forward.normalize();
-    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-    const delta = new THREE.Vector3();
+    this.tmpForward.normalize();
+    this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
+    this.tmpDelta.set(0, 0, 0);
 
-    if (this.keysHeld.has('w') || this.keysHeld.has('arrowup')) delta.addScaledVector(forward, speed);
-    if (this.keysHeld.has('s') || this.keysHeld.has('arrowdown')) delta.addScaledVector(forward, -speed);
-    if (this.keysHeld.has('d') || this.keysHeld.has('arrowright')) delta.addScaledVector(right, speed);
-    if (this.keysHeld.has('a') || this.keysHeld.has('arrowleft')) delta.addScaledVector(right, -speed);
+    if (this.keysHeld.has('w') || this.keysHeld.has('arrowup')) this.tmpDelta.addScaledVector(this.tmpForward, speed);
+    if (this.keysHeld.has('s') || this.keysHeld.has('arrowdown')) this.tmpDelta.addScaledVector(this.tmpForward, -speed);
+    if (this.keysHeld.has('d') || this.keysHeld.has('arrowright')) this.tmpDelta.addScaledVector(this.tmpRight, speed);
+    if (this.keysHeld.has('a') || this.keysHeld.has('arrowleft')) this.tmpDelta.addScaledVector(this.tmpRight, -speed);
     if (this.cameraMode === 'free') {
-      if (this.keysHeld.has('e')) delta.y += speed;
-      if (this.keysHeld.has('q')) delta.y -= speed;
+      if (this.keysHeld.has('e')) this.tmpDelta.y += speed;
+      if (this.keysHeld.has('q')) this.tmpDelta.y -= speed;
     }
 
-    this.camera.position.add(delta);
-    this.controls.target.add(delta);
+    this.camera.position.add(this.tmpDelta);
+    this.controls.target.add(this.tmpDelta);
     return true;
   }
 
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl || !gl.fenceSync) {
-      this.frameId = window.setTimeout(cb, 80);
+      this.timeoutId = window.setTimeout(cb, 80);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -304,13 +357,13 @@ export class AlteriaViewport {
       }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
+        this.timeoutId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        this.timeoutId = window.setTimeout(cb, 80);
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    this.timeoutId = window.setTimeout(poll, 5);
   }
 
   public requestRender(): void {
@@ -320,7 +373,7 @@ export class AlteriaViewport {
       return;
     }
     this.renderBusy = true;
-    this.frameId = requestAnimationFrame(() => {
+    this.rafId = requestAnimationFrame(() => {
       if (this.disposed) return;
       this.renderDirty = false;
       const now = performance.now();
@@ -330,15 +383,24 @@ export class AlteriaViewport {
       let keepAnimating = this.applyMovement(dt);
 
       if (this.transitionGoal) {
-        const k = this.isSoftwareGl ? 1 : 1 - Math.exp(-7 * dt);
+        const k = this.isSoftwareGl ? 1 : 1 - Math.exp(-8 * dt);
         this.camera.position.lerp(this.transitionGoal.pos, k);
         this.controls.target.lerp(this.transitionGoal.target, k);
+        if (this.transitionGoal.fov && Math.abs(this.camera.fov - this.transitionGoal.fov) > 0.05) {
+          this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, this.transitionGoal.fov, k);
+          this.camera.updateProjectionMatrix();
+        }
         if (
           this.camera.position.distanceTo(this.transitionGoal.pos) < 0.08 &&
-          this.controls.target.distanceTo(this.transitionGoal.target) < 0.08
+          this.controls.target.distanceTo(this.transitionGoal.target) < 0.08 &&
+          (!this.transitionGoal.fov || Math.abs(this.camera.fov - this.transitionGoal.fov) < 0.15)
         ) {
           this.camera.position.copy(this.transitionGoal.pos);
           this.controls.target.copy(this.transitionGoal.target);
+          if (this.transitionGoal.fov) {
+            this.camera.fov = this.transitionGoal.fov;
+            this.camera.updateProjectionMatrix();
+          }
           this.transitionGoal = null;
         } else {
           keepAnimating = true;
@@ -382,6 +444,12 @@ export class AlteriaViewport {
       5.7 + Math.cos(el) * Math.cos(az) * dist,
     );
 
+    const sunKey = `${sunAzimuthDeg.toFixed(1)}|${sunElevationDeg.toFixed(1)}|${quality}`;
+    if (sunKey !== this.lastSunKey) {
+      this.lastSunKey = sunKey;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
     const moodConfig: Record<
       LightingMood,
       { bg: string; sun: string; sky: string; ground: string; keyMult: number; intMult: number }
@@ -394,22 +462,62 @@ export class AlteriaViewport {
     };
 
     const cfg = moodConfig[mood];
-    this.scene.background = new THREE.Color(cfg.bg);
-    this.scene.fog = new THREE.Fog(cfg.bg, 38, 100);
+    this.bgColor.set(cfg.bg);
+    this.fogObj.color.set(cfg.bg);
     this.keyLight.color.set(cfg.sun);
     this.keyLight.intensity = sunIntensity * cfg.keyMult;
     this.hemiLight.color.set(cfg.sky);
     this.hemiLight.groundColor.set(cfg.ground);
     this.hemiLight.intensity = ambientIntensity * 1.15;
+    const cutFactor = this.renderer.clippingPlanes.length > 0 ? 0.45 : 1.0;
     this.interiorLights.forEach((l, i) => {
       const base = i === 2 ? 6 : 8;
-      l.intensity = base * interiorWarmth * cfg.intMult * (this.renderer.clippingPlanes.length > 0 ? 0.45 : 1.0);
+      l.intensity = base * interiorWarmth * cfg.intMult * cutFactor;
     });
 
     this.renderer.toneMappingExposure = exposure;
-    const pixelRatioCap =
-      this.isSoftwareGl ? 1 : quality === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : quality === 'high' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
-    this.renderer.setPixelRatio(pixelRatioCap);
+
+    const tier = normalizeQualityTier(quality);
+    if (tier !== this.lastQuality) {
+      this.lastQuality = tier;
+      const dpr = window.devicePixelRatio || 1;
+      const pixelRatioCap = this.isSoftwareGl
+        ? 1
+        : tier === 'draft'
+          ? 1
+          : tier === 'preview'
+            ? this.isLowPower
+              ? Math.min(dpr, 1.5)
+              : Math.min(dpr, 2)
+            : this.isLowPower
+              ? Math.min(dpr, 1.25)
+              : Math.min(dpr, 1.5);
+      if (pixelRatioCap !== this.lastPixelRatio) {
+        this.lastPixelRatio = pixelRatioCap;
+        this.renderer.setPixelRatio(pixelRatioCap);
+      }
+      if (!this.isSoftwareGl) {
+        const mapSize =
+          tier === 'draft'
+            ? 512
+            : tier === 'preview'
+              ? this.isLowPower
+                ? 1024
+                : 2048
+              : this.isLowPower
+                ? 512
+                : 1024;
+        if (this.keyLight.shadow.mapSize.x !== mapSize) {
+          this.keyLight.shadow.mapSize.set(mapSize, mapSize);
+          this.keyLight.shadow.map?.dispose();
+          this.keyLight.shadow.map = null;
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+        this.renderer.shadowMap.type = tier === 'draft' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+      }
+      this.scene.environmentIntensity = tier === 'draft' ? 0.72 : tier === 'preview' ? 1.15 : 0.95;
+    }
+
     this.requestRender();
   }
 
@@ -418,38 +526,124 @@ export class AlteriaViewport {
     customMaterials: MaterialSpec[],
     options: ViewportOptions,
   ): void {
-    // Remove previous building group cleanly
-    if (this.buildingResult) {
-      this.scene.remove(this.buildingResult.root);
-    }
-
-    const built = buildCanonicalBuildingScene(building, customMaterials, {
-      visibleFloorIds: options.visibleFloorIds,
-      showRoof: options.showRoof && !options.cutaway,
+    // Only rebuild Three.js meshes when structural geometry, materials, or overlays actually change
+    const geoKey = JSON.stringify({
+      id: building.id,
+      revisionId: building.revisionId ?? '',
+      floors: building.floors,
+      exterior: building.exterior,
+      mats: customMaterials.map((m) => [m.id, m.baseColor, m.secondaryColor, m.roughness, m.metalness, m.bumpScale, m.textureScale, m.opacity]),
       showCeilings: options.showCeilings && !options.cutaway,
       showFurniture: options.showFurniture,
       showLabels: options.showLabels,
       showDimensions: options.showDimensions,
-      explodedAmount: options.explodedAmount,
-      selectedId: options.selectedId,
-      maxAnisotropy: this.maxAnisotropy,
-      isSoftwareGl: this.isSoftwareGl,
+      selectedId: options.selectedId ?? null,
     });
 
-    this.buildingResult = built;
-    this.scene.add(built.root);
-    this.gridHelper.visible = options.showGrid;
-    this.gridHelper.position.set(built.center.x, -0.24, built.center.z);
-    this.axesHelper.visible = options.showAxes;
+    const buildingChanged = building.id !== this.lastBuildingId;
 
-    // Apply cutaway clipping cleanly
-    this.renderer.clippingPlanes = options.cutaway ? [this.cutPlane] : [];
-    const cutY =
-      options.visibleFloorIds && options.visibleFloorIds.length === 1
-        ? (building.floors.find((f) => f.id === options.visibleFloorIds![0])?.elevation ?? 0) +
-          (options.focusRoomBounds ? 1.85 : 1.65)
-        : 2.15;
-    this.cutPlane.constant = cutY;
+    if (geoKey !== this.lastGeometryKey || !this.buildingResult || buildingChanged) {
+      this.lastGeometryKey = geoKey;
+      if (this.buildingResult) {
+        this.scene.remove(this.buildingResult.root);
+        disposeBuildingGroup(this.buildingResult.root);
+        this.buildingResult = null;
+      }
+
+      const built = buildCanonicalBuildingScene(building, customMaterials, {
+        visibleFloorIds: options.visibleFloorIds,
+        showRoof: options.showRoof && !options.cutaway,
+        showCeilings: options.showCeilings && !options.cutaway,
+        showFurniture: options.showFurniture,
+        showLabels: options.showLabels,
+        showDimensions: options.showDimensions,
+        explodedAmount: options.explodedAmount,
+        selectedId: options.selectedId,
+        maxAnisotropy: this.maxAnisotropy,
+        isSoftwareGl: this.isSoftwareGl,
+        onAsyncAssetReady: () => {
+          this.renderer.shadowMap.needsUpdate = true;
+          this.requestRender();
+        },
+      });
+
+      built.root.userData = {
+        ...built.root.userData,
+        buildingId: building.id,
+        revisionId: building.revisionId ?? 'rev-1',
+        revision: building.revision ?? 1,
+        schemaVersion: '2.0',
+      };
+      this.buildingResult = built;
+      this.scene.add(built.root);
+      this.gridHelper.position.set(built.center.x, -0.24, built.center.z);
+      this.renderer.shadowMap.needsUpdate = true;
+
+      if (buildingChanged) {
+        this.lastBuildingId = building.id;
+        this.lastFocusKey = '';
+        if (!options.focusRoomBounds) {
+          this.setCameraPreset('hero');
+        }
+      }
+    }
+
+    // Fast in-place visibility, explode, cutaway, grid, axes updates (zero rebuild!)
+    const result = this.buildingResult;
+    if (result) {
+      let needsShadowRefresh = false;
+      result.floorGroups.forEach((fg, floorId) => {
+        const nextVis = !options.visibleFloorIds || options.visibleFloorIds.includes(floorId);
+        if (fg.visible !== nextVis) {
+          fg.visible = nextVis;
+          needsShadowRefresh = true;
+        }
+        const baseY = (fg.userData.baseElevation as number) ?? 0;
+        const floorIdx = (fg.userData.floorIdx as number) ?? 0;
+        const nextY = baseY + floorIdx * options.explodedAmount * 2.8;
+        if (Math.abs(fg.position.y - nextY) > 1e-4) {
+          fg.position.y = nextY;
+          needsShadowRefresh = true;
+        }
+      });
+
+      const showRoofNow =
+        options.showRoof &&
+        !options.cutaway &&
+        (!options.visibleFloorIds || options.visibleFloorIds.length === building.floors.length);
+      if (result.roofGroup.visible !== showRoofNow) {
+        result.roofGroup.visible = showRoofNow;
+        needsShadowRefresh = true;
+      }
+      const roofBaseY = (result.roofGroup.userData.baseElevation as number) ?? 6.4;
+      const roofNextY = roofBaseY + building.floors.length * options.explodedAmount * 2.8;
+      if (Math.abs(result.roofGroup.position.y - roofNextY) > 1e-4) {
+        result.roofGroup.position.y = roofNextY;
+        needsShadowRefresh = true;
+      }
+
+      const prevCut = this.renderer.clippingPlanes.length > 0;
+      if (prevCut !== options.cutaway) {
+        this.renderer.clippingPlanes = options.cutaway ? [this.cutPlane] : [];
+        needsShadowRefresh = true;
+      }
+      const cutY =
+        options.visibleFloorIds && options.visibleFloorIds.length === 1
+          ? (building.floors.find((f) => f.id === options.visibleFloorIds![0])?.elevation ?? 0) +
+            (options.focusRoomBounds ? 1.85 : 1.65)
+          : 2.15;
+      if (Math.abs(this.cutPlane.constant - cutY) > 1e-4) {
+        this.cutPlane.constant = cutY;
+        if (options.cutaway) needsShadowRefresh = true;
+      }
+
+      if (needsShadowRefresh) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
+    this.gridHelper.visible = options.showGrid;
+    this.axesHelper.visible = options.showAxes;
 
     this.updateLighting(
       building.lighting.mood,
@@ -464,11 +658,17 @@ export class AlteriaViewport {
 
     if (options.focusRoomBounds) {
       const fb = options.focusRoomBounds;
-      const dist = Math.max(fb.width, fb.depth);
-      this.setCameraTarget(
-        new THREE.Vector3(fb.centerX + dist * 0.62, fb.elevation + dist * 0.96, fb.centerZ + dist * 0.8),
-        new THREE.Vector3(fb.centerX + 0.35, fb.elevation + 0.55, fb.centerZ),
-      );
+      const focusKey = `${fb.centerX.toFixed(2)}|${fb.centerZ.toFixed(2)}|${fb.elevation.toFixed(2)}|${fb.width.toFixed(2)}|${fb.depth.toFixed(2)}`;
+      if (focusKey !== this.lastFocusKey) {
+        this.lastFocusKey = focusKey;
+        const dist = Math.max(fb.width, fb.depth);
+        this.setCameraTarget(
+          new THREE.Vector3(fb.centerX + dist * 0.62, fb.elevation + dist * 0.96, fb.centerZ + dist * 0.8),
+          new THREE.Vector3(fb.centerX + 0.35, fb.elevation + 0.55, fb.centerZ),
+        );
+      }
+    } else {
+      this.lastFocusKey = '';
     }
 
     this.cameraMode = options.cameraMode;
@@ -477,7 +677,7 @@ export class AlteriaViewport {
 
   public setCameraPreset(preset: CameraMode | 'hero' | 'rear' | 'top' | 'side'): void {
     const c = this.buildingResult?.center ?? new THREE.Vector3(5.3, 2.7, 5.7);
-    const span = Math.max(this.buildingResult?.size.x ?? 11, this.buildingResult?.size.z ?? 12);
+    const span = Math.max(8, this.buildingResult?.size.x ?? 11, this.buildingResult?.size.z ?? 12);
     if (preset === 'orbit' || preset === 'hero') {
       this.cameraMode = 'orbit';
       this.setCameraTarget(
@@ -521,19 +721,84 @@ export class AlteriaViewport {
     }
   }
 
-  private setCameraTarget(pos: THREE.Vector3, target: THREE.Vector3): void {
+  public applyCameraPreset(cam: CameraPreset): void {
+    this.setCameraTarget(
+      new THREE.Vector3(cam.position.x, cam.position.y, cam.position.z),
+      new THREE.Vector3(cam.target.x, cam.target.y, cam.target.z),
+      cam.fov,
+    );
+  }
+
+  public getCurrentCameraState(): { position: { x: number; y: number; z: number }; target: { x: number; y: number; z: number }; fov: number; focalLengthMm: number } {
+    const r = (v: number) => Number(v.toFixed(2));
+    return {
+      position: { x: r(this.camera.position.x), y: r(this.camera.position.y), z: r(this.camera.position.z) },
+      target: { x: r(this.controls.target.x), y: r(this.controls.target.y), z: r(this.controls.target.z) },
+      fov: Number(this.camera.fov.toFixed(1)),
+      focalLengthMm: fovToFocalLengthMm(this.camera.fov),
+    };
+  }
+
+  public getHardwareProfile(): RendererHardwareProfile {
+    return {
+      gpuRenderer: this.gpuRendererName,
+      isSoftwareGl: this.isSoftwareGl,
+      isLowPower: this.isLowPower,
+      antialias: !this.isSoftwareGl,
+      toneMapping: 'ACESFilmicToneMapping',
+      pixelRatio: this.lastPixelRatio || this.renderer.getPixelRatio(),
+      shadowMapSize: this.isSoftwareGl ? 0 : this.keyLight.shadow.mapSize.x,
+      activeTier: this.lastQuality || 'high',
+      environmentSource: this.environmentSource,
+    };
+  }
+
+  private setCameraTarget(pos: THREE.Vector3, target: THREE.Vector3, fov?: number): void {
     if (this.isSoftwareGl) {
       this.camera.position.copy(pos);
       this.controls.target.copy(target);
+      if (fov && Math.abs(this.camera.fov - fov) > 0.05) {
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
+      }
       this.controls.update();
       this.requestRender();
       return;
     }
-    this.transitionGoal = { pos, target };
+    this.transitionGoal = { pos, target, fov };
+    this.requestRender();
+  }
+
+  public async loadCustomHdri(file: File): Promise<void> {
+    const url = URL.createObjectURL(file);
+    try {
+      const loader = new RGBELoader();
+      const hdrTex = await loader.loadAsync(url);
+      hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+      const nextRt = this.pmremGenerator.fromEquirectangular(hdrTex);
+      hdrTex.dispose();
+      this.envRenderTarget?.dispose();
+      this.envRenderTarget = nextRt;
+      this.scene.environment = nextRt.texture;
+      this.scene.environmentIntensity = 1.0;
+      this.environmentSource = 'custom_hdri';
+      this.requestRender();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  public resetEnvironment(): void {
+    const nextRt = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = nextRt;
+    this.scene.environment = nextRt.texture;
+    this.environmentSource = 'room_pmrem';
     this.requestRender();
   }
 
   public captureImage(mimeType: 'image/png' | 'image/jpeg' = 'image/png', quality = 0.94): string {
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
     return this.renderer.domElement.toDataURL(mimeType, quality);
   }
@@ -578,15 +843,21 @@ export class AlteriaViewport {
 
   public dispose(): void {
     this.disposed = true;
-    cancelAnimationFrame(this.frameId);
-    window.clearTimeout(this.frameId);
+    cancelAnimationFrame(this.rafId);
+    window.clearTimeout(this.timeoutId);
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    if (this.buildingResult) {
+      disposeBuildingGroup(this.buildingResult.root);
+      this.buildingResult = null;
+    }
     this.controls.dispose();
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     this.pmremGenerator.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

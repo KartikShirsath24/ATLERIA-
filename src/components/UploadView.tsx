@@ -1,63 +1,209 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
+  CheckCircle2,
   Contrast,
   FileImage,
+  FileText,
+  Loader2,
+  RefreshCw,
   RotateCw,
+  Sparkles,
   Sun,
   Upload,
 } from 'lucide-react';
-import { Project, StudioRoute, UploadedPlanAsset } from '../types/architecture';
-import { uploadPlanFile } from '../utils/api';
+import {
+  Project,
+  StudioRoute,
+  UploadedPlanAsset,
+  UploadProcessingStatus,
+} from '../types/architecture';
+import { analyzeFloorPlanWithAI, createProject, uploadPlanFile } from '../utils/api';
 
 interface UploadViewProps {
   project: Project;
-  onUpdateProject: (p: Project) => void;
+  onUpdateProject: (p: Project, persist?: boolean) => void;
+  onProjectCreated: (p: Project, nextRoute?: StudioRoute) => Promise<void> | void;
   onNavigate: (route: StudioRoute) => void;
+}
+
+const PROCESSING_STAGES: Array<{ key: UploadProcessingStatus; label: string }> = [
+  { key: 'uploading', label: 'Uploading' },
+  { key: 'validating', label: 'Validating file' },
+  { key: 'preparing', label: 'Preparing image' },
+  { key: 'analyzing', label: 'Analyzing with Gemini' },
+  { key: 'extracting', label: 'Extracting architecture' },
+  { key: 'validating_geometry', label: 'Validating geometry' },
+  { key: 'generating_3d', label: 'Generating 3D model' },
+  { key: 'completed', label: 'Completed' },
+];
+
+const SUPPORTED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf', 'dxf']);
+
+function inferMimeType(file: File, ext: string): string {
+  if (file.type && ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'application/dxf'].includes(file.type)) {
+    return file.type;
+  }
+  if (ext === 'png') return 'image/png';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'dxf') return 'application/dxf';
+  return file.type || '';
+}
+
+function getPreviewUrl(plan: UploadedPlanAsset): string {
+  if (!plan.dataUrl) return '';
+  if (plan.dataUrl.startsWith('/api/uploads/')) {
+    const stamp = encodeURIComponent(plan.uploadedAt || plan.id);
+    return `${plan.dataUrl}${plan.dataUrl.includes('?') ? '&' : '?'}v=${stamp}`;
+  }
+  return plan.dataUrl;
 }
 
 export const UploadView: React.FC<UploadViewProps> = ({
   project,
   onUpdateProject,
+  onProjectCreated,
   onNavigate,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [selectedPlanId, setSelectedPlanId] = useState<string>(project.uploadedPlans[0]?.id ?? '');
+  const [createNewProject, setCreateNewProject] = useState(true);
+  const [autoAnalyze, setAutoAnalyze] = useState(true);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pipelineStage, setPipelineStage] = useState<UploadProcessingStatus | null>(null);
+  const [failedStage, setFailedStage] = useState<UploadProcessingStatus | null>(null);
+  const [lastSummary, setLastSummary] = useState('');
+  const [pendingRetry, setPendingRetry] = useState<{
+    projectId: string;
+    uploadId: string;
+    fileName: string;
+    mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
+    floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
+    pdfPage?: number;
+  } | null>(null);
+
+  const latestPlanId = project.uploadedPlans[project.uploadedPlans.length - 1]?.id ?? '';
+  const [selectedPlanId, setSelectedPlanId] = useState<string>(latestPlanId);
   const [regionHint, setRegionHint] = useState<'full' | 'left_ground_right_first' | 'top_ground_bottom_first'>(
-    project.uploadedPlans[0]?.floorRegionHint ?? 'left_ground_right_first',
+    project.uploadedPlans[project.uploadedPlans.length - 1]?.floorRegionHint ?? 'full',
   );
 
+  useEffect(() => {
+    const latest = project.uploadedPlans[project.uploadedPlans.length - 1];
+    if (latest) {
+      setSelectedPlanId(latest.id);
+      setRegionHint(latest.floorRegionHint ?? 'full');
+    } else {
+      setSelectedPlanId('');
+    }
+  }, [project.id, project.uploadedPlans.length]);
+
   const activePlan: UploadedPlanAsset | undefined =
-    project.uploadedPlans.find((p) => p.id === selectedPlanId) ?? project.uploadedPlans[0];
+    project.uploadedPlans.find((p) => p.id === selectedPlanId) ??
+    project.uploadedPlans[project.uploadedPlans.length - 1];
+
+  const runAnalysisPipeline = async (job: {
+    projectId: string;
+    uploadId: string;
+    fileName: string;
+    mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
+    floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
+    pdfPage?: number;
+  }) => {
+    setPendingRetry(job);
+    setFailedStage(null);
+    setError('');
+    setLastSummary('');
+    setPipelineStage('analyzing');
+
+    try {
+      const result = await analyzeFloorPlanWithAI({
+        projectId: job.projectId,
+        uploadId: job.uploadId,
+        mimeType: job.mimeType,
+        floorHint: job.floorHint,
+        pdfPage: job.pdfPage,
+      });
+
+      setPipelineStage('extracting');
+      await new Promise((r) => window.setTimeout(r, 120));
+      setPipelineStage('validating_geometry');
+      await new Promise((r) => window.setTimeout(r, 120));
+      setPipelineStage('generating_3d');
+
+      await onProjectCreated(result.project);
+      const floorsCount = result.project.building.floors.length;
+      const roomsCount = result.project.building.floors.reduce((acc, f) => acc + f.rooms.length, 0);
+      setSelectedPlanId(job.uploadId);
+      setPipelineStage('completed');
+      setPendingRetry(null);
+      setLastSummary(
+        `Reconstructed ${floorsCount} floor(s), ${roomsCount} room(s) · Project "${result.project.name}" · Building ${result.project.building.id} (${result.revisionId ?? result.project.building.revisionId ?? 'rev'})`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI floor plan analysis failed.';
+      setFailedStage('analyzing');
+      setPipelineStage('failed');
+      setError(msg);
+    }
+  };
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setError('');
-    setUploading(true);
+    setLastSummary('');
+    setFailedStage(null);
+    setPendingRetry(null);
+    setBusy(true);
+
     try {
-      for (const file of Array.from(fileList)) {
+      const files = Array.from(fileList);
+      for (const file of files) {
+        setPipelineStage('validating');
+
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+        if (ext === 'dwg') {
+          throw new Error(
+            'DWG files require conversion to DXF, PDF, or PNG in a future worker stage. Export as PNG, JPG, WebP, or PDF to upload now.',
+          );
+        }
+        if (!SUPPORTED_EXTENSIONS.has(ext)) {
+          throw new Error(
+            `Unsupported file type "${file.name}". Please upload PNG, JPG, JPEG, WebP, PDF, or DXF.`,
+          );
+        }
+        if (file.size === 0) {
+          throw new Error(`"${file.name}" is empty (0 bytes).`);
+        }
         if (file.size > 12 * 1024 * 1024) {
           throw new Error(`"${file.name}" exceeds the 12 MB upload limit.`);
         }
-        const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-        if (ext === 'dwg') {
-          throw new Error('DWG files require conversion to DXF, PDF, or PNG in a future worker stage. Export as PNG/PDF to upload now.');
+
+        const resolvedMime = inferMimeType(file, ext);
+        if (!resolvedMime) {
+          throw new Error(`Could not determine file MIME type for "${file.name}".`);
         }
 
+        setPipelineStage('preparing');
         const reader = new FileReader();
         const dataUrl: string = await new Promise((resolve, reject) => {
           reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(new Error('Failed to read selected file.'));
+          reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
           reader.readAsDataURL(file);
         });
         const base64 = dataUrl.split(',')[1] || '';
+        if (base64.length < 24) {
+          throw new Error(`"${file.name}" could not be encoded for upload.`);
+        }
 
         let widthPx = 0;
         let heightPx = 0;
-        if (file.type.startsWith('image/')) {
+        if (resolvedMime.startsWith('image/')) {
           const dims = await new Promise<{ w: number; h: number }>((resolve) => {
             const img = new Image();
             img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
@@ -66,40 +212,152 @@ export const UploadView: React.FC<UploadViewProps> = ({
           });
           widthPx = dims.w;
           heightPx = dims.h;
+          if (widthPx === 0 || heightPx === 0) {
+            throw new Error(`"${file.name}" is not a readable image.`);
+          }
         }
 
-        const res = await uploadPlanFile(project.id, {
+        setPipelineStage('uploading');
+        let targetProjectId = project.id;
+        let targetAssignedFloors = project.building.floors.map((f) => f.id);
+
+        if (createNewProject) {
+          const baseName = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+          const newProj = await createProject({
+            name: baseName || `Uploaded Plan ${new Date().toLocaleDateString()}`,
+            description: `Reconstructed from uploaded drawing "${file.name}".`,
+            buildingType: 'Residential Building',
+            floors: 1,
+            emptyForUpload: true,
+          });
+          targetProjectId = newProj.id;
+          targetAssignedFloors = newProj.building.floors.map((f) => f.id);
+        }
+
+        const res = await uploadPlanFile(targetProjectId, {
           fileName: file.name,
-          mimeType: file.type || (ext === 'dxf' ? 'application/dxf' : 'image/png'),
+          mimeType: resolvedMime,
           dataBase64: base64,
           widthPx,
           heightPx,
-          assignedFloorIds: project.building.floors.map((f) => f.id),
+          assignedFloorIds: targetAssignedFloors,
           floorRegionHint: regionHint,
+          pdfPage: resolvedMime === 'application/pdf' ? Math.max(1, pdfPage) : undefined,
         });
-        onUpdateProject(res.project);
-        const latest = res.project.uploadedPlans[res.project.uploadedPlans.length - 1];
-        if (latest) setSelectedPlanId(latest.id);
+
+        await onProjectCreated(res.project);
+        setSelectedPlanId(res.asset.id);
+
+        const canAnalyzeWithGemini =
+          resolvedMime === 'image/png' ||
+          resolvedMime === 'image/jpeg' ||
+          resolvedMime === 'image/webp' ||
+          resolvedMime === 'application/pdf';
+
+        if (canAnalyzeWithGemini && autoAnalyze) {
+          await runAnalysisPipeline({
+            projectId: res.project.id,
+            uploadId: res.asset.id,
+            fileName: file.name,
+            mimeType: resolvedMime as 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf',
+            floorHint: regionHint,
+            pdfPage: resolvedMime === 'application/pdf' ? Math.max(1, pdfPage) : undefined,
+          });
+        } else if (canAnalyzeWithGemini) {
+          setPendingRetry({
+            projectId: res.project.id,
+            uploadId: res.asset.id,
+            fileName: file.name,
+            mimeType: resolvedMime as 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf',
+            floorHint: regionHint,
+            pdfPage: resolvedMime === 'application/pdf' ? Math.max(1, pdfPage) : undefined,
+          });
+          setPipelineStage('preparing');
+          setLastSummary(
+            `Uploaded "${file.name}" (${res.asset.id}) to project "${res.project.name}". Click "Analyze with Gemini" to generate the 3D building.`,
+          );
+        } else {
+          setPipelineStage('preparing');
+          setLastSummary(
+            `Uploaded DXF file "${file.name}" (${res.asset.id}). Convert to PNG/JPG/WebP/PDF for Gemini Vision reconstruction.`,
+          );
+        }
       }
     } catch (err) {
+      setFailedStage((prev) => prev ?? pipelineStage ?? 'validating');
+      setPipelineStage('failed');
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
-      setUploading(false);
+      setBusy(false);
+    }
+  };
+
+  const handleAnalyzeActivePlan = async () => {
+    if (!activePlan) return;
+    if (
+      activePlan.mimeType !== 'image/png' &&
+      activePlan.mimeType !== 'image/jpeg' &&
+      activePlan.mimeType !== 'image/webp' &&
+      activePlan.mimeType !== 'application/pdf'
+    ) {
+      setError('Only PNG, JPG, WebP, or PDF drawings can be analyzed with Gemini Vision.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await runAnalysisPipeline({
+        projectId: project.id,
+        uploadId: activePlan.id,
+        fileName: activePlan.fileName,
+        mimeType: activePlan.mimeType,
+        floorHint: regionHint,
+        pdfPage: activePlan.mimeType === 'application/pdf' ? activePlan.pdfPage ?? pdfPage : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!pendingRetry) {
+      await handleAnalyzeActivePlan();
+      return;
+    }
+    setBusy(true);
+    try {
+      await runAnalysisPipeline(pendingRetry);
+    } finally {
+      setBusy(false);
     }
   };
 
   const patchActivePlan = (patch: Partial<UploadedPlanAsset>) => {
     if (!activePlan) return;
-    const updatedPlans = project.uploadedPlans.map((p) => (p.id === activePlan.id ? { ...p, ...patch } : p));
-    onUpdateProject({ ...project, uploadedPlans: updatedPlans });
+    const updatedPlans = project.uploadedPlans.map((p) =>
+      p.id === activePlan.id ? { ...p, ...patch } : p,
+    );
+    onUpdateProject({ ...project, uploadedPlans: updatedPlans }, true);
   };
 
   const resolutionLabel = (plan: UploadedPlanAsset) => {
+    if (plan.mimeType === 'application/pdf') {
+      return `PDF document · Page ${plan.pdfPage ?? 1} · ${(plan.fileSizeBytes / 1024).toFixed(0)} KB`;
+    }
     if (!plan.widthPx || !plan.heightPx) return 'Resolution not detected';
     const mp = (plan.widthPx * plan.heightPx) / 1_000_000;
     const note = plan.widthPx < 900 ? 'Low resolution — calibrate scale' : 'Good clarity';
     return `${plan.widthPx} × ${plan.heightPx} px (${mp.toFixed(1)} MP) · ${note}`;
   };
+
+  const stageOrderIndex = (s: UploadProcessingStatus | null) =>
+    s ? PROCESSING_STAGES.findIndex((st) => st.key === s) : -1;
+
+  const currentIdx = stageOrderIndex(pipelineStage);
+  const failedIdx = stageOrderIndex(failedStage);
+
+  const canAnalyzeSelected =
+    Boolean(activePlan) &&
+    ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(activePlan?.mimeType ?? '');
 
   return (
     <div className="mx-auto max-w-[1320px] px-6 py-8">
@@ -107,17 +365,30 @@ export const UploadView: React.FC<UploadViewProps> = ({
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight text-[#eceae4]">Upload Floor Plan</h1>
           <p className="mt-1 text-[13px] text-[#969ba6]">
-            Import PNG, JPG, WebP, PDF, or DXF architectural sheets. Multiple floor sheets can be assigned to individual building levels.
+            Import PNG, JPG, JPEG, WebP, or PDF architectural sheets. Each new upload creates a dedicated project and runs live Gemini Vision reconstruction.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('ai_architect')}
-          className="inline-flex items-center gap-2 rounded bg-[#c9a25e] px-4 py-2 text-[13px] font-semibold text-[#0b0c0f] hover:bg-[#d8b577] whitespace-nowrap shrink-0"
-        >
-          Proceed to AI Architect
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {canAnalyzeSelected && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleAnalyzeActivePlan}
+              className="inline-flex items-center gap-2 rounded border border-[#3a4152] bg-[#181c26] px-3.5 py-2 text-[12px] font-medium text-[#eceae4] hover:border-[#c9a25e] disabled:opacity-50 whitespace-nowrap"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#c9a25e]" aria-hidden="true" />
+              Analyze with Gemini
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('ai_architect')}
+            className="inline-flex items-center gap-2 rounded bg-[#c9a25e] px-4 py-2 text-[13px] font-semibold text-[#0b0c0f] hover:bg-[#d8b577] whitespace-nowrap shrink-0"
+          >
+            Proceed to AI Architect
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-12">
@@ -143,46 +414,181 @@ export const UploadView: React.FC<UploadViewProps> = ({
               Drag and drop floor plan sheets here
             </p>
             <p className="mt-1 text-[12px] text-[#8c92a0]">
-              PNG, JPG, WebP, PDF, or DXF up to 12 MB
+              PNG, JPG, JPEG, WebP, PDF, or DXF up to 12 MB
             </p>
             <input
               ref={inputRef}
               type="file"
+              data-testid="floorplan-file-input"
               accept=".png,.jpg,.jpeg,.webp,.pdf,.dxf,.dwg"
               multiple
-              onChange={(e) => handleFiles(e.target.files)}
+              onChange={(e) => {
+                const selectedFiles = e.target.files;
+                handleFiles(selectedFiles);
+                e.target.value = '';
+              }}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
-              disabled={uploading}
-              className="mt-4 rounded border border-[#3a4152] bg-[#191d26] px-4 py-2 text-[12px] font-medium text-[#eceae4] hover:border-[#c9a25e]"
+              disabled={busy}
+              className="mt-4 rounded border border-[#3a4152] bg-[#191d26] px-4 py-2 text-[12px] font-medium text-[#eceae4] hover:border-[#c9a25e] disabled:opacity-50"
             >
-              {uploading ? 'Uploading...' : 'Browse Files'}
+              {busy ? 'Processing...' : 'Browse Files'}
             </button>
-            {error && <p className="mt-3 text-[12px] text-[#e38b8b]">{error}</p>}
+            {error && (
+              <div className="mt-3 rounded border border-[#523030] bg-[#1c1313] p-2.5 text-left text-[12px] text-[#e89d9d]">
+                <p>{error}</p>
+                {(pendingRetry || canAnalyzeSelected) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRetry}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded border border-[#734242] bg-[#2a1a1a] px-2.5 py-1 text-[11px] font-medium text-[#f2c2c2] hover:border-[#c9a25e]"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Retry Analysis
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          <div className="rounded-md border border-[#252934] bg-[#12141a] p-4">
-            <label htmlFor="sheet-layout" className="block text-[12px] font-medium text-[#c5cad3]">
-              Multi-floor drawing layout
+          <div className="space-y-3 rounded-md border border-[#252934] bg-[#12141a] p-4">
+            <label className="flex cursor-pointer items-center justify-between gap-2 text-[12px] text-[#eceae4]">
+              <span>Create new project from upload</span>
+              <input
+                type="checkbox"
+                checked={createNewProject}
+                onChange={(e) => setCreateNewProject(e.target.checked)}
+                className="h-4 w-4 accent-[#c9a25e]"
+              />
             </label>
-            <select
-              id="sheet-layout"
-              value={regionHint}
-              onChange={(e) => {
-                const v = e.target.value as typeof regionHint;
-                setRegionHint(v);
-                patchActivePlan({ floorRegionHint: v });
-              }}
-              className="mt-1.5 w-full rounded border border-[#2d323e] bg-[#0e1015] px-3 py-2 text-[12px]"
-            >
-              <option value="left_ground_right_first">Left = Ground Floor, Right = First Floor</option>
-              <option value="top_ground_bottom_first">Top = Ground Floor, Bottom = First Floor</option>
-              <option value="full">Single Floor Plan Sheet</option>
-            </select>
+            <label className="flex cursor-pointer items-center justify-between gap-2 text-[12px] text-[#c5cad3]">
+              <span>Auto-analyze with Gemini Vision</span>
+              <input
+                type="checkbox"
+                checked={autoAnalyze}
+                onChange={(e) => setAutoAnalyze(e.target.checked)}
+                className="h-4 w-4 accent-[#c9a25e]"
+              />
+            </label>
+
+            <div className="border-t border-[#1e222b] pt-3">
+              <label htmlFor="sheet-layout" className="block text-[12px] font-medium text-[#c5cad3]">
+                Drawing layout
+              </label>
+              <select
+                id="sheet-layout"
+                value={regionHint}
+                onChange={(e) => {
+                  const v = e.target.value as typeof regionHint;
+                  setRegionHint(v);
+                  patchActivePlan({ floorRegionHint: v });
+                }}
+                className="mt-1.5 w-full rounded border border-[#2d323e] bg-[#0e1015] px-3 py-2 text-[12px]"
+              >
+                <option value="full">Single Floor Plan Sheet</option>
+                <option value="left_ground_right_first">Left = Ground Floor, Right = First Floor</option>
+                <option value="top_ground_bottom_first">Top = Ground Floor, Bottom = First Floor</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="pdf-page-num" className="block text-[11px] text-[#8c92a0]">
+                PDF page number (for PDF uploads)
+              </label>
+              <input
+                id="pdf-page-num"
+                type="number"
+                min={1}
+                max={100}
+                value={pdfPage}
+                onChange={(e) => setPdfPage(Math.max(1, Number(e.target.value) || 1))}
+                className="mt-1 w-24 rounded border border-[#2d323e] bg-[#0e1015] px-2.5 py-1.5 font-mono text-[12px] tabular-nums"
+              />
+            </div>
           </div>
+
+          {pipelineStage && (
+            <div
+              data-testid="upload-pipeline-status"
+              className="rounded-md border border-[#252934] bg-[#12141a] p-4"
+            >
+              <div className="mb-2.5 flex items-center justify-between text-[12px] font-medium text-[#eceae4]">
+                <span>Reconstruction Status</span>
+                <span
+                  className={`font-mono text-[11px] uppercase ${
+                    pipelineStage === 'completed'
+                      ? 'text-[#6ea88b]'
+                      : pipelineStage === 'failed'
+                        ? 'text-[#e38b8b]'
+                        : 'text-[#c9a25e]'
+                  }`}
+                >
+                  {pipelineStage === 'failed' ? 'Failed' : pipelineStage === 'completed' ? 'Completed' : 'Running'}
+                </span>
+              </div>
+              <ol className="space-y-1.5 text-[12px]">
+                {PROCESSING_STAGES.map((stage, idx) => {
+                  const isCompleted =
+                    pipelineStage === 'completed' || (currentIdx > idx && pipelineStage !== 'failed');
+                  const isFailed = pipelineStage === 'failed' && failedIdx === idx;
+                  const isActive = pipelineStage === stage.key && pipelineStage !== 'completed' && pipelineStage !== 'failed';
+                  return (
+                    <li key={stage.key} className="flex items-center gap-2">
+                      {isFailed ? (
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#e38b8b]" aria-hidden="true" />
+                      ) : isCompleted ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#6ea88b]" aria-hidden="true" />
+                      ) : isActive ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#c9a25e]" aria-hidden="true" />
+                      ) : (
+                        <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-[#323846]" aria-hidden="true" />
+                      )}
+                      <span
+                        className={
+                          isFailed
+                            ? 'text-[#e89d9d]'
+                            : isActive
+                              ? 'font-medium text-[#eceae4]'
+                              : isCompleted
+                                ? 'text-[#a5c7b4]'
+                                : 'text-[#6f7685]'
+                        }
+                      >
+                        {stage.label}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+              {lastSummary && pipelineStage !== 'failed' && (
+                <div className="mt-3 border-t border-[#20242e] pt-3">
+                  <p className="text-[11px] leading-relaxed text-[#a5c7b4]">{lastSummary}</p>
+                  {pipelineStage === 'completed' && (
+                    <div className="mt-2.5 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('studio_3d')}
+                        className="rounded bg-[#c9a25e] px-3 py-1.5 text-[11px] font-semibold text-[#0b0c0f] hover:bg-[#d8b577]"
+                      >
+                        Open 3D Studio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('ai_architect')}
+                        className="rounded border border-[#3a4152] px-3 py-1.5 text-[11px] text-[#eceae4] hover:border-[#c9a25e]"
+                      >
+                        Inspect Rooms
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="rounded-md border border-[#252934] bg-[#12141a]">
             <div className="border-b border-[#252934] px-4 py-3 text-[12px] font-medium text-[#c5cad3]">
@@ -201,11 +607,16 @@ export const UploadView: React.FC<UploadViewProps> = ({
                       activePlan?.id === plan.id ? 'bg-[#1a1e28]' : 'hover:bg-[#161922]'
                     }`}
                   >
-                    <FileImage className="h-4 w-4 shrink-0 text-[#c9a25e]" aria-hidden="true" />
+                    {plan.mimeType === 'application/pdf' ? (
+                      <FileText className="h-4 w-4 shrink-0 text-[#c9a25e]" aria-hidden="true" />
+                    ) : (
+                      <FileImage className="h-4 w-4 shrink-0 text-[#c9a25e]" aria-hidden="true" />
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[12px] font-medium text-[#eceae4]">{plan.fileName}</p>
                       <p className="truncate font-mono text-[11px] text-[#8c92a0] tabular-nums">
-                        {(plan.fileSizeBytes / 1024).toFixed(0)} KB · {plan.widthPx}×{plan.heightPx}
+                        {plan.id} · {(plan.fileSizeBytes / 1024).toFixed(0)} KB
+                        {plan.processingStatus ? ` · ${plan.processingStatus}` : ''}
                       </p>
                     </div>
                   </button>
@@ -229,11 +640,11 @@ export const UploadView: React.FC<UploadViewProps> = ({
               </h2>
               {activePlan && (
                 <p className="font-mono text-[11px] text-[#8c92a0] tabular-nums">
-                  {resolutionLabel(activePlan)}
+                  {resolutionLabel(activePlan)} · Upload {activePlan.id} · {activePlan.mimeType}
                 </p>
               )}
             </div>
-            {activePlan && (
+            {activePlan && activePlan.mimeType.startsWith('image/') && (
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -274,21 +685,48 @@ export const UploadView: React.FC<UploadViewProps> = ({
           <div className="flex min-h-[420px] flex-1 items-center justify-center overflow-hidden bg-[#0c0e13] p-6">
             {activePlan?.dataUrl && activePlan.mimeType.startsWith('image/') ? (
               <img
-                src={activePlan.dataUrl}
+                key={`${activePlan.id}-${activePlan.uploadedAt}`}
+                src={getPreviewUrl(activePlan)}
                 alt={activePlan.fileName}
                 referrerPolicy="no-referrer"
+                data-testid="uploaded-plan-preview"
                 className="max-h-[540px] w-auto max-w-full rounded border border-[#252934] object-contain transition-transform duration-200"
                 style={{
                   transform: `rotate(${activePlan.rotationDeg}deg)`,
                   filter: `brightness(${activePlan.brightness}%) contrast(${activePlan.contrast}%)`,
                 }}
               />
+            ) : activePlan?.dataUrl && activePlan.mimeType === 'application/pdf' ? (
+              <div className="flex h-[520px] w-full flex-col items-center justify-center gap-3">
+                <object
+                  data={getPreviewUrl(activePlan)}
+                  type="application/pdf"
+                  className="h-full w-full rounded border border-[#252934]"
+                >
+                  <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[13px] text-[#969ba6]">
+                    <FileText className="mb-2 h-8 w-8 text-[#c9a25e]" aria-hidden="true" />
+                    <p className="font-medium text-[#eceae4]">{activePlan.fileName}</p>
+                    <p className="mt-1 font-mono text-[11px] text-[#8c92a0]">
+                      PDF · Page {activePlan.pdfPage ?? 1} · {(activePlan.fileSizeBytes / 1024).toFixed(0)} KB · {activePlan.id}
+                    </p>
+                  </div>
+                </object>
+              </div>
             ) : (
               <div className="text-center text-[13px] text-[#7e8594]">
-                Select or upload a floor plan image to inspect clarity, orientation, and floor regions.
+                Select or upload a floor plan image or PDF to inspect clarity, orientation, and floor regions.
               </div>
             )}
           </div>
+          {activePlan && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#252934] px-5 py-2.5 font-mono text-[11px] text-[#8c92a0]">
+              <span>Project: {project.id} · Building: {project.building.id}</span>
+              <span>
+                Uploaded: {new Date(activePlan.uploadedAt).toLocaleString()}
+                {activePlan.processingStatus ? ` · Status: ${activePlan.processingStatus}` : ''}
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>

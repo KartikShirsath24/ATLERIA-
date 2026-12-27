@@ -5,14 +5,29 @@ import {
   SelectionPayload,
   ViewportOptions,
 } from '../engine/AlteriaViewport';
-import { CanonicalBuilding, MaterialSpec } from '../types/architecture';
+import {
+  CameraPreset,
+  CanonicalBuilding,
+  MaterialSpec,
+  RendererHardwareProfile,
+} from '../types/architecture';
 
 export interface ThreeCanvasHostHandle {
   setCameraPreset: (preset: CameraMode | 'hero' | 'rear' | 'top' | 'side') => void;
+  applyCameraPreset: (cam: CameraPreset) => void;
+  getCurrentCameraState: () => {
+    position: { x: number; y: number; z: number };
+    target: { x: number; y: number; z: number };
+    fov: number;
+    focalLengthMm: number;
+  } | null;
+  getHardwareProfile: () => RendererHardwareProfile | null;
   captureImage: (mimeType?: 'image/png' | 'image/jpeg', quality?: number) => string;
   exportGLB: () => Promise<Blob>;
   exportGLTF: () => Promise<string>;
   exportOBJ: () => string;
+  loadCustomHdri: (file: File) => Promise<void>;
+  resetEnvironment: () => void;
 }
 
 interface ThreeCanvasHostProps {
@@ -51,6 +66,9 @@ export const ThreeCanvasHost = forwardRef<ThreeCanvasHostHandle, ThreeCanvasHost
 
     useImperativeHandle(ref, () => ({
       setCameraPreset: (preset) => viewportRef.current?.setCameraPreset(preset),
+      applyCameraPreset: (cam) => viewportRef.current?.applyCameraPreset(cam),
+      getCurrentCameraState: () => viewportRef.current?.getCurrentCameraState() ?? null,
+      getHardwareProfile: () => viewportRef.current?.getHardwareProfile() ?? null,
       captureImage: (mimeType = 'image/png', quality = 0.94) =>
         viewportRef.current?.captureImage(mimeType, quality) ?? '',
       exportGLB: () => {
@@ -64,6 +82,13 @@ export const ThreeCanvasHost = forwardRef<ThreeCanvasHostHandle, ThreeCanvasHost
       exportOBJ: () => {
         if (!viewportRef.current) throw new Error('Viewport unavailable');
         return viewportRef.current.exportOBJ();
+      },
+      loadCustomHdri: (file: File) => {
+        if (!viewportRef.current) throw new Error('Viewport unavailable');
+        return viewportRef.current.loadCustomHdri(file);
+      },
+      resetEnvironment: () => {
+        viewportRef.current?.resetEnvironment();
       },
     }));
 

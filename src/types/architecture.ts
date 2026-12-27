@@ -16,6 +16,7 @@ export type RoomType =
   | 'staircase'
   | 'corridor'
   | 'foyer'
+  | 'unclassified'
   | 'other';
 
 export type OpeningType = 'door' | 'window' | 'sliding_door' | 'archway' | 'vent' | 'gate';
@@ -66,7 +67,18 @@ export type WindowStyle = 'aluminum_slim' | 'teak_framed' | 'floor_to_ceiling' |
 
 export type BalconyRailingStyle = 'frameless_glass' | 'vertical_metal' | 'horizontal_louver' | 'solid_parapet';
 
-export type RenderQualityPreset = 'realtime' | 'high' | 'ultra';
+export type RenderQualityPreset = 'draft' | 'high' | 'preview' | 'realtime' | 'ultra';
+
+export type CanonicalQualityTier = 'draft' | 'high' | 'preview';
+
+export type RenderingEngineType = 'threejs' | 'blender_cycles';
+
+export type RenderOutputPurpose =
+  | 'exterior_arch'
+  | 'interior_luxury'
+  | 'aerial'
+  | 'room_specific'
+  | 'presentation';
 
 export type LightingMood = 'daylight' | 'golden_hour' | 'twilight' | 'night' | 'studio';
 
@@ -98,8 +110,14 @@ export interface Room {
   floorId: string;
   boundary: Point2D[];
   area: number;
+  dimensions?: {
+    width: number;
+    depth: number;
+  };
   height: number;
   connectedRooms: string[];
+  wallIds?: string[];
+  openingIds?: string[];
   floorMaterialId: string;
   wallMaterialId: string;
   ceilingMaterialId?: string;
@@ -198,7 +216,9 @@ export type FurnitureCategory =
   | 'car'
   | 'plant'
   | 'wall_art'
-  | 'study_desk';
+  | 'study_desk'
+  | 'curtains'
+  | 'dresser';
 
 export interface FurnitureItem {
   id: string;
@@ -217,7 +237,43 @@ export interface FurnitureItem {
   };
   primaryMaterialId?: string;
   accentColor?: string;
+  customGlbUrl?: string;
+  customGlbName?: string;
   source: ProvenanceSource;
+}
+
+export type ValidationSeverity = 'error' | 'warning' | 'info';
+
+export type ValidationCategory =
+  | 'connectivity'
+  | 'duplicate_wall'
+  | 'intersection'
+  | 'room_boundary'
+  | 'door_alignment'
+  | 'window_alignment'
+  | 'staircase_alignment'
+  | 'footprint'
+  | 'structural'
+  | 'furniture';
+
+export interface ValidationIssue {
+  id: string;
+  severity: ValidationSeverity;
+  category: ValidationCategory;
+  floorId?: string;
+  entityId?: string;
+  entityLabel?: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface ArchitecturalValidationReport {
+  timestamp: string;
+  issues: ValidationIssue[];
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+  isValid: boolean;
 }
 
 export interface Floor {
@@ -272,8 +328,45 @@ export interface ScaleCalibration {
   warningMessage: string;
 }
 
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface CameraPreset {
+  id: string;
+  name: string;
+  purpose: RenderOutputPurpose;
+  position: Vec3;
+  target: Vec3;
+  fov: number; // vertical FOV degrees (Three.js perspective)
+  focalLengthMm: number; // equivalent 35mm sensor lens length (Blender Cycles)
+  floorId?: string;
+  roomId?: string;
+  isDefault?: boolean;
+}
+
+export interface BuildingRevisionRecord {
+  revision: number;
+  revisionId: string;
+  createdAt: string;
+  note: string;
+  checksum: string;
+  floorCount: number;
+  roomCount: number;
+  wallCount: number;
+  furnitureCount: number;
+  validationErrors: number;
+  validationWarnings: number;
+}
+
 export interface CanonicalBuilding {
   id: string;
+  revision?: number;
+  revisionId?: string;
+  revisionUpdatedAt?: string;
+  revisionNote?: string;
   buildingType: string;
   architecturalStyle: string;
   units: UnitSystem;
@@ -288,12 +381,25 @@ export interface CanonicalBuilding {
   floors: Floor[];
   exterior: ExteriorSettings;
   lighting: LightingSettings;
+  cameras?: CameraPreset[];
   calibration: ScaleCalibration;
   renderQuality: RenderQualityPreset;
 }
 
+export type UploadProcessingStatus =
+  | 'uploading'
+  | 'validating'
+  | 'preparing'
+  | 'analyzing'
+  | 'extracting'
+  | 'validating_geometry'
+  | 'generating_3d'
+  | 'completed'
+  | 'failed';
+
 export interface UploadedPlanAsset {
   id: string;
+  projectId?: string;
   fileName: string;
   mimeType: string;
   dataUrl?: string;
@@ -308,18 +414,88 @@ export interface UploadedPlanAsset {
   contrast: number;
   pdfPage?: number;
   totalPdfPages?: number;
+  processingStatus?: UploadProcessingStatus;
+  processingError?: string;
+  analyzedRevisionId?: string;
   uploadedAt: string;
 }
 
 export interface RenderCapture {
   id: string;
   label: string;
+  engine?: RenderingEngineType;
   viewType: 'exterior' | 'interior' | 'aerial' | 'floor_plan';
+  purpose?: RenderOutputPurpose;
   quality: RenderQualityPreset;
   lightingMood: LightingMood;
+  cameraId?: string;
+  cameraName?: string;
+  floorId?: string;
+  roomId?: string;
+  revisionId?: string;
+  format?: 'png' | 'jpeg';
   dataUrl: string;
   createdAt: string;
   resolution: string;
+}
+
+export type RenderJobStatus =
+  | 'queued'
+  | 'preparing'
+  | 'rendering'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'unavailable';
+
+export interface RenderJobRecord {
+  id: string;
+  projectId: string;
+  revisionId: string;
+  revisionNumber: number;
+  label: string;
+  engine: RenderingEngineType;
+  purpose: RenderOutputPurpose;
+  quality: CanonicalQualityTier;
+  status: RenderJobStatus;
+  floorId?: string;
+  roomId?: string;
+  cameraId?: string;
+  cameraName?: string;
+  lightingMood: LightingMood;
+  resolution: string;
+  samples?: number;
+  outputFormat: 'png' | 'jpeg';
+  outputUrl?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VideoJobRecord {
+  id: string;
+  projectId: string;
+  revisionId: string;
+  provider: 'higgsfield';
+  prompt: string;
+  durationSec: number;
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  status: 'disabled' | 'queued' | 'processing' | 'completed' | 'failed';
+  outputUrl?: string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface RendererHardwareProfile {
+  gpuRenderer: string;
+  isSoftwareGl: boolean;
+  isLowPower: boolean;
+  antialias: boolean;
+  toneMapping: string;
+  pixelRatio: number;
+  shadowMapSize: number;
+  activeTier: CanonicalQualityTier;
+  environmentSource: 'room_pmrem' | 'custom_hdri';
 }
 
 export interface ProjectSummary {
@@ -329,6 +505,8 @@ export interface ProjectSummary {
   buildingType: string;
   floorCount: number;
   totalAreaSqm: number;
+  revisionNumber?: number;
+  revisionId?: string;
   status: 'draft' | 'analyzed' | 'needs_calibration' | 'reconstructed' | 'ready';
   thumbnailUrl?: string;
   lastModified: string;
@@ -346,6 +524,7 @@ export interface Project {
   lastModified: string;
   uploadedPlans: UploadedPlanAsset[];
   building: CanonicalBuilding;
+  revisions?: BuildingRevisionRecord[];
   customMaterials: MaterialSpec[];
   renders: RenderCapture[];
   aiNotes?: string[];

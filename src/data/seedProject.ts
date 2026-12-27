@@ -9,6 +9,7 @@ import {
   Room,
   Wall,
 } from '../types/architecture';
+import { enrichBuildingRelationships } from '../utils/architecturalValidator';
 import { autoFurnishFloor } from '../utils/autoFurnish';
 import { computePolygonArea, recalculateBuildingFootprint, recalculateFloorElevations } from '../utils/geometryMath';
 
@@ -415,8 +416,9 @@ export function buildSeedTwoFloorBuilding(): CanonicalBuilding {
     renderQuality: 'high',
   };
 
-  building.footprint = recalculateBuildingFootprint(building);
-  return building;
+  const enriched = enrichBuildingRelationships(building);
+  enriched.footprint = recalculateBuildingFootprint(enriched);
+  return enriched;
 }
 
 export function createSeedProject(): Project {

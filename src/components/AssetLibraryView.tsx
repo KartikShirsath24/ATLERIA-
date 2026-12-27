@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Plus, Sofa } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Check, Plus, Sofa, Upload } from 'lucide-react';
 import { FURNITURE_CATALOG } from '../data/furnitureCatalog';
 import { Project, RoomType } from '../types/architecture';
+import { uploadCustomGlbAsset } from '../utils/api';
 import { computeRoomBounds } from '../utils/geometryMath';
 
 interface AssetLibraryViewProps {
@@ -23,6 +24,8 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
   const [targetRoomId, setTargetRoomId] = useState(allRooms[0]?.room.id ?? '');
   const [roomFilter, setRoomFilter] = useState<'all' | RoomType>('all');
   const [addedAssetId, setAddedAssetId] = useState<string | null>(null);
+  const [uploadMsg, setUploadMsg] = useState('');
+  const glbInputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered =
     roomFilter === 'all'
@@ -56,16 +59,76 @@ export const AssetLibraryView: React.FC<AssetLibraryViewProps> = ({
     window.setTimeout(() => setAddedAssetId(null), 1600);
   };
 
+  const handleUploadGlb = async (file: File | undefined) => {
+    if (!file) return;
+    const target = allRooms.find((x) => x.room.id === targetRoomId) ?? allRooms[0];
+    if (!target) return;
+    setUploadMsg('Uploading custom GLB...');
+    try {
+      const dataBase64: string = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          resolve(res.includes(',') ? res.split(',')[1] : res);
+        };
+        reader.onerror = () => reject(new Error('File read error'));
+        reader.readAsDataURL(file);
+      });
+      const uploaded = await uploadCustomGlbAsset(project.id, { fileName: file.name, dataBase64 });
+      const b = computeRoomBounds(target.room.boundary);
+      const item = {
+        id: `furn-glb-${Date.now().toString(36)}`,
+        assetId: 'custom-glb',
+        name: uploaded.fileName.replace(/\.(glb|gltf)$/i, ''),
+        category: 'other' as unknown as Project['building']['floors'][0]['furniture'][0]['category'],
+        roomId: target.room.id,
+        floorId: target.floor.id,
+        position: { x: Number(b.centerX.toFixed(2)), z: Number(b.centerZ.toFixed(2)) },
+        rotation: 0,
+        dimensions: { width: 1.4, depth: 0.9, height: 0.9 },
+        customGlbUrl: uploaded.url,
+        customGlbName: uploaded.fileName,
+        source: 'confirmed' as const,
+      };
+      const floors = project.building.floors.map((f) =>
+        f.id === target.floor.id ? { ...f, furniture: [...f.furniture, item] } : f,
+      );
+      onUpdateProject({ ...project, building: { ...project.building, floors } }, true);
+      setUploadMsg(`Placed ${uploaded.fileName} in ${target.room.name}`);
+    } catch (err) {
+      setUploadMsg(err instanceof Error ? err.message : 'GLB upload failed');
+    }
+  };
+
   return (
     <div className="mx-auto max-w-[1360px] px-6 py-8">
       <div className="flex flex-col gap-4 border-b border-[#252934] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight text-[#eceae4]">Asset Library</h1>
           <p className="mt-1 text-[13px] text-[#969ba6]">
-            Reusable multi-part procedural 3D architectural furniture and exterior assets ready for room placement and GLB export.
+            Sculpted procedural 3D assets and custom GLB/GLTF model import ready for room placement and Cycles export.
           </p>
+          {uploadMsg && <p className="mt-1.5 text-[11px] text-[#c9a25e]">{uploadMsg}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <input
+            ref={glbInputRef}
+            type="file"
+            accept=".glb,.gltf"
+            className="hidden"
+            onChange={(e) => {
+              handleUploadGlb(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => glbInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded border border-[#3a3324] bg-[#181611] px-3 py-2 text-[12px] font-medium text-[#c9a25e] hover:bg-[#231f16]"
+          >
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            Upload GLB / GLTF
+          </button>
           <select
             aria-label="Target room for insertion"
             value={targetRoomId}
