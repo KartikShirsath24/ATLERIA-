@@ -174,10 +174,19 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                     'other',
                   ],
                 },
-                x: { type: 'number' },
-                z: { type: 'number' },
-                width: { type: 'number' },
-                depth: { type: 'number' },
+                x: { type: 'number', description: 'Bounding-box minimum X coordinate.' },
+                z: { type: 'number', description: 'Bounding-box minimum Z coordinate.' },
+                width: { type: 'number', description: 'Bounding-box width.' },
+                depth: { type: 'number', description: 'Bounding-box depth.' },
+                boundary: {
+                  type: 'array',
+                  description: 'Ordered polygon vertices around the actual room boundary. Use 3+ points; preserve L-shaped and irregular outlines.',
+                  items: {
+                    type: 'object',
+                    properties: { x: { type: 'number' }, z: { type: 'number' } },
+                    required: ['x', 'z'],
+                  },
+                },
                 confidence: { type: 'number' },
                 source: { type: 'string', enum: ['detected', 'inferred', 'confirmed', 'unknown'] },
                 notes: { type: 'string' },
@@ -195,6 +204,7 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                 roomName: { type: 'string' },
                 side: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
                 width: { type: 'number' },
+                offsetRatio: { type: 'number', description: 'Opening centre position along the wall, from 0 at wall start to 1 at wall end.' },
                 confidence: { type: 'number' },
                 source: { type: 'string', enum: ['detected', 'inferred', 'confirmed', 'unknown'] },
               },
@@ -672,6 +682,10 @@ async function startServer() {
       : plans.length > 0
         ? plans.length - 1
         : -1;
+    if (uploadId && assetIdx < 0) {
+      res.status(404).json({ error: 'The selected upload was not found in this project. Please select the drawing again.' });
+      return;
+    }
     const targetAsset = assetIdx >= 0 ? plans[assetIdx] : undefined;
 
     let resolvedBase64 = imageBase64 || '';
@@ -681,17 +695,19 @@ async function startServer() {
     if (targetAsset?.serverPath) {
       const safeName = path.basename(targetAsset.serverPath);
       const diskPath = path.resolve(UPLOADS_DIR, safeName);
-      if (diskPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(diskPath)) {
-        const diskBytes = fs.readFileSync(diskPath);
-        resolvedBase64 = diskBytes.toString('base64');
-        if (
-          targetAsset.mimeType === 'image/png' ||
-          targetAsset.mimeType === 'image/jpeg' ||
-          targetAsset.mimeType === 'image/webp' ||
-          targetAsset.mimeType === 'application/pdf'
-        ) {
-          resolvedMime = targetAsset.mimeType;
-        }
+      if (!diskPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(diskPath)) {
+        res.status(404).json({ error: 'The uploaded drawing file is missing from server storage. Please upload it again.' });
+        return;
+      }
+      const diskBytes = fs.readFileSync(diskPath);
+      resolvedBase64 = diskBytes.toString('base64');
+      if (
+        targetAsset.mimeType === 'image/png' ||
+        targetAsset.mimeType === 'image/jpeg' ||
+        targetAsset.mimeType === 'image/webp' ||
+        targetAsset.mimeType === 'application/pdf'
+      ) {
+        resolvedMime = targetAsset.mimeType;
       }
     }
 
@@ -734,15 +750,17 @@ async function startServer() {
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
-        system_instruction: `You are ALTERIA 2.0's architectural floor-plan reconstruction engine. Interpret ONLY the attached uploaded 2D architectural drawing into clean, non-overlapping rectangular room layouts in a unified metric-like proportional coordinate system (X right, Z south/down, starting near 0,0).
+        system_instruction: `You are ALTERIA's architectural floor-plan reconstruction engine. Analyze ONLY the currently attached uploaded drawing. Use one consistent coordinate system per building: X increases right, Z increases down/south, origin near the top-left of the plan. Coordinates are proportional metres unless a legible dimension permits calibrated metric scale.
 Rules:
-1. NEVER reuse generic templates or invent bedrooms, toilets, kitchens, balconies, or room labels not visible in THIS specific drawing.
-2. Count the exact number of floors shown in THIS drawing (single-floor plans MUST return exactly 1 floor; two-floor plans MUST return 2 floors).
-3. If a room label or boundary is unclear, set name to "Unclassified Room", type to "unclassified", source to "unknown", and confidence below 0.5.
-4. Preserve the actual aspect ratio and room count of THIS specific uploaded drawing. Do NOT claim exact real-world dimensions when text is unreadable — explain uncertainty in scaleWarning.
-5. Mark directly legible labels/rooms as "detected", reasonably inferred openings as "inferred", and ambiguous elements as "unknown".
-6. Pack adjacent rooms edge-to-edge along shared walls with no gaps or overlaps so wall reconstruction is coherent.
-7. Include staircase position ONLY if a staircase is actually visible in the drawing; align x, z, width, length vertically across floors.`,
+1. Never reuse a template or invent rooms, labels, doors, windows, stairs, or dimensions not supported by THIS drawing.
+2. Return exactly the floors visible in THIS drawing. For a two-panel sheet, follow the user's stated panel arrangement and keep corresponding stair positions aligned.
+3. Trace each room's actual perimeter as an ordered polygon with at least 3 vertices. Preserve L-shapes, recesses, alcoves, and other irregular outlines; do NOT simplify every room to a rectangle.
+4. Also return x, z, width, and depth as the polygon's axis-aligned bounding box for compatibility. The boundary polygon is the authoritative room shape.
+5. Use shared coordinates for genuinely shared wall segments. Do not force unrelated room edges to touch, and do not fill unknown gaps with invented rooms.
+6. For every visible door/window/opening, identify its room, cardinal wall side, width, and offsetRatio: the opening centre's position along that wall from 0 (start) to 1 (end). Do not default all openings to wall centres unless the drawing actually shows them there.
+7. Mark directly legible geometry and labels as detected; estimates as inferred; unclear elements as unknown with confidence below 0.5. If uncertain, state it in notes and scaleWarning.
+8. Preserve relative proportions. Never claim exact real-world dimensions when no reliable scale is visible.
+9. Include staircase geometry only when a staircase is visible.`,
         input: [
           mediaBlock,
           {
@@ -773,8 +791,20 @@ Rules:
       const reconstructed = convertAiAnalysisToBuilding(validated.data, freshBuildingId);
       const validationReport = validateArchitecture(reconstructed);
 
-      const nextPlans = projects[idx].uploadedPlans.map((p, pIdx) =>
-        pIdx === assetIdx
+      // Re-read immediately before committing so edits/uploads made while Gemini was
+      // running are not overwritten by the stale project snapshot captured at request start.
+      const latestProjects = readProjects();
+      const latestIdx = latestProjects.findIndex((p) => p.id === safeId(projectId));
+      if (latestIdx < 0) throw new Error('Project was deleted while floor-plan analysis was running.');
+      const latestProject = latestProjects[latestIdx];
+      const latestAssetIdx = targetAsset
+        ? latestProject.uploadedPlans.findIndex((p) => p.id === targetAsset.id)
+        : -1;
+      if (targetAsset && latestAssetIdx < 0) {
+        throw new Error('The analyzed upload was removed before reconstruction could be saved.');
+      }
+      const nextPlans = latestProject.uploadedPlans.map((p, pIdx) =>
+        pIdx === latestAssetIdx
           ? {
               ...p,
               processingStatus: 'completed' as const,
@@ -785,12 +815,12 @@ Rules:
 
       const updatedProject = stampBuildingRevision(
         {
-          ...projects[idx],
+          ...latestProject,
           uploadedPlans: nextPlans,
           building: reconstructed,
           status: 'needs_calibration',
           renders: [], // Clear previous building renders so stale previews never show for a newly reconstructed building
-          thumbnailUrl: targetAsset?.mimeType.startsWith('image/') ? targetAsset.dataUrl : projects[idx].thumbnailUrl,
+          thumbnailUrl: targetAsset?.mimeType.startsWith('image/') ? targetAsset.dataUrl : latestProject.thumbnailUrl,
           aiNotes: [
             `Source drawing: ${targetAsset?.fileName ?? 'uploaded file'} (${targetAsset?.id ?? 'direct'})`,
             ...validated.data.notes,
@@ -801,15 +831,15 @@ Rules:
         `Reconstructed from uploaded plan ${targetAsset?.fileName ?? ''} (${targetAsset?.id ?? 'upload'})`,
       );
 
-      if (assetIdx >= 0) {
-        updatedProject.uploadedPlans[assetIdx] = {
+      if (latestAssetIdx >= 0) {
+        updatedProject.uploadedPlans[latestAssetIdx] = {
           ...updatedProject.uploadedPlans[assetIdx],
           analyzedRevisionId: updatedProject.building.revisionId,
         };
       }
 
-      projects[idx] = updatedProject;
-      writeProjects(projects);
+      latestProjects[latestIdx] = updatedProject;
+      writeProjects(latestProjects);
 
       res.json({
         analysis: validated.data,
