@@ -65,12 +65,18 @@ export function convertAiAnalysisToBuilding(
   const floors: Floor[] = analysis.floors.map((af, idx) => {
     const floorId = `floor-${af.level}`;
     const rooms: Room[] = af.rooms.map((r, rIdx) => {
-      const boundary = [
-        { x: r.x, z: r.z },
-        { x: r.x + r.width, z: r.z },
-        { x: r.x + r.width, z: r.z + r.depth },
-        { x: r.x, z: r.z + r.depth },
-      ];
+      const boundary = r.boundary?.length && r.boundary.length >= 3
+        ? r.boundary
+        : [
+            { x: r.x, z: r.z },
+            { x: r.x + r.width, z: r.z },
+            { x: r.x + r.width, z: r.z + r.depth },
+            { x: r.x, z: r.z + r.depth },
+          ];
+      const minX = Math.min(...boundary.map((p) => p.x));
+      const maxX = Math.max(...boundary.map((p) => p.x));
+      const minZ = Math.min(...boundary.map((p) => p.z));
+      const maxZ = Math.max(...boundary.map((p) => p.z));
       const safeType = r.type === 'other' && r.source === 'unknown' ? 'unclassified' : r.type;
       const safeName =
         safeType === 'unclassified' || !r.name.trim()
@@ -84,8 +90,8 @@ export function convertAiAnalysisToBuilding(
         boundary,
         area: Number(computePolygonArea(boundary).toFixed(2)),
         dimensions: {
-          width: Number(r.width.toFixed(2)),
-          depth: Number(r.depth.toFixed(2)),
+          width: Number((maxX - minX).toFixed(2)),
+          depth: Number((maxZ - minZ).toFixed(2)),
         },
         height: defaultFloorHeight,
         connectedRooms: [],
@@ -172,7 +178,7 @@ export function convertAiAnalysisToBuilding(
           floorId,
           wallId,
           type: matchedOpening.type,
-          offsetAlongWall: Number((len * 0.5).toFixed(3)),
+          offsetAlongWall: Number((len * (matchedOpening.offsetRatio ?? 0.5)).toFixed(3)),
           width: Number(Math.min(matchedOpening.width, len - 0.35).toFixed(2)),
           height: isWin ? 1.35 : matchedOpening.type === 'vent' ? 0.6 : 2.15,
           sillHeight: matchedOpening.type === 'window' ? 0.9 : matchedOpening.type === 'vent' ? 1.9 : 0,
