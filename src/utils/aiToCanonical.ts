@@ -123,17 +123,27 @@ export function convertAiAnalysisToBuilding(
         const a = room.boundary[i];
         const b = room.boundary[(i + 1) % n];
         const key = edgeKey(a.x, a.z, b.x, b.z);
-        const sideHint = sides[i % sides.length];
+        // Classify only axis-aligned polygon edges. Irregular polygons may have
+        // more than four edges, so edge index is not a reliable compass direction.
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const epsilon = 1e-4;
+        const sideHint =
+          Math.abs(dz) <= epsilon
+            ? (dx > 0 ? 'north' : 'south')
+            : Math.abs(dx) <= epsilon
+              ? (dz > 0 ? 'east' : 'west')
+              : undefined;
         const existing = edgeCounts.get(key);
         if (existing) {
           existing.count += 1;
-          existing.sideHints.push({ roomName: room.name, side: sideHint });
+          if (sideHint) existing.sideHints.push({ roomName: room.name, side: sideHint });
         } else {
           edgeCounts.set(key, {
             start: a,
             end: b,
             count: 1,
-            sideHints: [{ roomName: room.name, side: sideHint }],
+            sideHints: sideHint ? [{ roomName: room.name, side: sideHint }] : [],
           });
         }
       }
