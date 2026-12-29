@@ -41,10 +41,12 @@ export const AiFloorAnalysisSchema = z.object({
           z.object({
             name: z.string().min(1),
             type: RoomTypeSchema,
+            // Bounding box remains for compatibility; boundary preserves irregular room geometry.
             x: z.number().finite(),
             z: z.number().finite(),
             width: z.number().positive(),
             depth: z.number().positive(),
+            boundary: z.array(Point2DSchema).min(3).optional(),
             confidence: z.number().min(0).max(1),
             source: ProvenanceSchema,
             notes: z.string().optional(),
@@ -58,6 +60,8 @@ export const AiFloorAnalysisSchema = z.object({
               roomName: z.string(),
               side: z.enum(['north', 'south', 'east', 'west']),
               width: z.number().positive(),
+              // Position along the matched wall; 0 = start, 1 = end.
+              offsetRatio: z.number().min(0).max(1).optional(),
               confidence: z.number().min(0).max(1),
               source: ProvenanceSchema,
             }),
