@@ -430,6 +430,204 @@ export function collinearOverlapLength(a: Point2D, b: Point2D, c: Point2D, d: Po
   return Math.max(0, end - start);
 }
 
+export type WallOverlapKind = 'none' | 'exact_duplicate' | 'partial_collinear';
+
+export interface WallOverlapInfo {
+  kind: WallOverlapKind;
+  overlapLength: number;
+  maxEndpointDelta: number;
+}
+
+/**
+ * Classifies collinear overlap between two wall centerlines without modifying geometry.
+ * Distinguishes exact duplicate walls (matching endpoints within endpointTol) from partial
+ * collinear overlaps.
+ */
+export function classifyWallOverlap(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D,
+  distTol = 0.09,
+  endpointTol = 0.09,
+  minOverlap = 0.35,
+): WallOverlapInfo {
+  const overlapLength = collinearOverlapLength(a, b, c, d, distTol);
+  if (overlapLength < minOverlap) {
+    return { kind: 'none', overlapLength: Number(overlapLength.toFixed(4)), maxEndpointDelta: Infinity };
+  }
+  const directDelta = Math.max(distance2D(a, c), distance2D(b, d));
+  const reversedDelta = Math.max(distance2D(a, d), distance2D(b, c));
+  const maxEndpointDelta = Math.min(directDelta, reversedDelta);
+  return {
+    kind: maxEndpointDelta <= endpointTol ? 'exact_duplicate' : 'partial_collinear',
+    overlapLength: Number(overlapLength.toFixed(4)),
+    maxEndpointDelta: Number(maxEndpointDelta.toFixed(4)),
+  };
+}
+
+function pointInTriangleXZ(p: Point2D, a: Point2D, b: Point2D, c: Point2D): boolean {
+  const cross = (u: Point2D, v: Point2D, w: Point2D) =>
+    (v.x - u.x) * (w.z - u.z) - (v.z - u.z) * (w.x - u.x);
+  const c1 = cross(a, b, p);
+  const c2 = cross(b, c, p);
+  const c3 = cross(c, a, p);
+  return c1 >= -1e-7 && c2 >= -1e-7 && c3 >= -1e-7;
+}
+
+function removeDuplicateSequentialPoints(poly: Point2D[], eps = 1e-5): Point2D[] {
+  const out: Point2D[] = [];
+  for (const pt of poly) {
+    if (out.length === 0 || distance2D(out[out.length - 1], pt) > eps) {
+      out.push(pt);
+    }
+  }
+  if (out.length > 2 && distance2D(out[0], out[out.length - 1]) <= eps) {
+    out.pop();
+  }
+  return out;
+}
+
+function triangulateSimplePolygon(poly: Point2D[]): Array<[Point2D, Point2D, Point2D]> {
+  const cleaned = ensureCCW(removeDuplicateSequentialPoints(poly));
+  if (cleaned.length < 3) return [];
+  if (cleaned.length === 3) {
+    return Math.abs(signedPolygonArea(cleaned)) > 1e-6 ? [[cleaned[0], cleaned[1], cleaned[2]]] : [];
+  }
+
+  const remaining = [...cleaned];
+  const tris: Array<[Point2D, Point2D, Point2D]> = [];
+  let guard = 0;
+  const maxIter = cleaned.length * cleaned.length + 16;
+
+  while (remaining.length > 3 && guard < maxIter) {
+    guard++;
+    let clipped = false;
+    const n = remaining.length;
+    for (let i = 0; i < n; i++) {
+      const prev = remaining[(i + n - 1) % n];
+      const curr = remaining[i];
+      const next = remaining[(i + 1) % n];
+      const cross = (curr.x - prev.x) * (next.z - prev.z) - (curr.z - prev.z) * (next.x - prev.x);
+      if (cross <= 1e-7) continue; // reflex or collinear corner
+      let containsOther = false;
+      for (let k = 0; k < n; k++) {
+        if (k === (i + n - 1) % n || k === i || k === (i + 1) % n) continue;
+        if (pointInTriangleXZ(remaining[k], prev, curr, next)) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (containsOther) continue;
+      tris.push([prev, curr, next]);
+      remaining.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+
+  if (remaining.length === 3 && Math.abs(signedPolygonArea(remaining)) > 1e-6) {
+    tris.push([remaining[0], remaining[1], remaining[2]]);
+  }
+  return tris;
+}
+
+function minDistanceToPolygonBoundary(p: Point2D, poly: Point2D[]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const d = pointToSegmentDistance(p, poly[i], poly[(i + 1) % poly.length]);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+export interface RoomOverlapInfo {
+  areaSqm: number;
+  maxDepthMeters: number;
+  isMeaningful: boolean;
+}
+
+/**
+ * Exact interior intersection area between two simple polygons (handles rectangles and concave
+ * L/U-shaped rooms accurately) using ear-clipping triangulation and Sutherland-Hodgman clipping.
+ * Shared boundaries and near-touching gaps produce zero area. Thin boundary slivers whose
+ * interior encroachment never exceeds `sliverDepthTol` (default 0.05 m) are flagged non-meaningful.
+ */
+export function computeRoomInteriorOverlapArea(
+  polyA: Point2D[],
+  polyB: Point2D[],
+  sliverDepthTol = 0.05,
+  minAreaSqm = 0.25,
+): RoomOverlapInfo {
+  if (polyA.length < 3 || polyB.length < 3) {
+    return { areaSqm: 0, maxDepthMeters: 0, isMeaningful: false };
+  }
+  const a = computeRoomBounds(polyA);
+  const b = computeRoomBounds(polyB);
+  if (a.maxX <= b.minX || b.maxX <= a.minX || a.maxZ <= b.minZ || b.maxZ <= a.minZ) {
+    return { areaSqm: 0, maxDepthMeters: 0, isMeaningful: false };
+  }
+
+  const trisA = triangulateSimplePolygon(polyA);
+  const trisB = triangulateSimplePolygon(polyB);
+  if (trisA.length === 0 || trisB.length === 0) {
+    const fallback = computeRoomOverlapAreaApprox(polyA, polyB);
+    return {
+      areaSqm: fallback,
+      maxDepthMeters: fallback >= minAreaSqm ? sliverDepthTol * 2 : 0,
+      isMeaningful: fallback >= minAreaSqm,
+    };
+  }
+
+  let totalArea = 0;
+  let maxDepth = 0;
+
+  for (const tA of trisA) {
+    const ba = computeRoomBounds(tA);
+    for (const tB of trisB) {
+      const bb = computeRoomBounds(tB);
+      if (ba.maxX <= bb.minX || bb.maxX <= ba.minX || ba.maxZ <= bb.minZ || bb.maxZ <= ba.minZ) {
+        continue;
+      }
+      let inter: Point2D[] = [tA[0], tA[1], tA[2]];
+      for (let e = 0; e < 3; e++) {
+        inter = clipPolygonByEdge(inter, tB[e], tB[(e + 1) % 3]);
+        if (inter.length < 3) break;
+      }
+      if (inter.length < 3) continue;
+      const pieceArea = Math.abs(signedPolygonArea(inter));
+      if (pieceArea <= 1e-5) continue;
+      totalArea += pieceArea;
+
+      // Estimate interior encroachment depth of this intersection piece relative to both rooms.
+      // A hairline strip of thickness d has centroid distance <= d/2 from each room edge.
+      let cx = 0;
+      let cz = 0;
+      for (const p of inter) {
+        cx += p.x;
+        cz += p.z;
+      }
+      const centroid = { x: cx / inter.length, z: cz / inter.length };
+      const depth =
+        Math.min(
+          minDistanceToPolygonBoundary(centroid, polyA),
+          minDistanceToPolygonBoundary(centroid, polyB),
+        ) * 2;
+      if (depth > maxDepth) maxDepth = depth;
+    }
+  }
+
+  const roundedArea = Number(totalArea.toFixed(2));
+  const roundedDepth = Number(maxDepth.toFixed(3));
+  const isMeaningful = roundedArea >= minAreaSqm && roundedDepth > sliverDepthTol;
+  return {
+    areaSqm: roundedArea,
+    maxDepthMeters: roundedDepth,
+    isMeaningful,
+  };
+}
+
 /**
  * Checks whether two room polygons share meaningful interior overlap (ignoring shared walls).
  * Uses a conservative inset grid sampling inside the intersection of bounding boxes.

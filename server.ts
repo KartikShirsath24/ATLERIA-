@@ -1,18 +1,29 @@
 import express, { Request, Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { createSeedProject } from './src/data/seedProject.ts';
-import { Project, ProjectSummary, RenderJobRecord } from './src/types/architecture.ts';
+import {
+  AnalysisMode,
+  AnalysisProgressEvent,
+  AnalysisTimings,
+  Project,
+  ProjectSummary,
+  RenderJobRecord,
+} from './src/types/architecture.ts';
 import { computeTotalBuildingArea } from './src/utils/geometryMath.ts';
 import {
+  AiFloorAnalysis,
   AiFloorAnalysisSchema,
   AnalyzePlanRequestSchema,
   CreateProjectBodySchema,
+  PROMPT_VERSION,
+  resolveModelChain,
 } from './src/utils/validation.ts';
-import { convertAiAnalysisToBuilding } from './src/utils/aiToCanonical.ts';
+import { convertAiAnalysisToBuilding, rebuildLegacyBuildingGeometry } from './src/utils/aiToCanonical.ts';
 import { enrichBuildingRelationships, validateArchitecture } from './src/utils/architecturalValidator.ts';
 import { DEFAULT_MATERIALS, EXTERIOR_STYLE_PRESETS } from './src/data/materials.ts';
 import {
@@ -30,14 +41,125 @@ import {
 
 dotenv.config();
 
-const PORT = Number(process.env.PORT || 3000);
+function resolveListenFlag(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === flag && i + 1 < args.length) return args[i + 1];
+    if (args[i].startsWith(`${flag}=`)) return args[i].slice(flag.length + 1);
+  }
+  return undefined;
+}
+
+const rawPort = Number(resolveListenFlag('--port') || process.env.PORT || 3000);
+const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 3000;
+const HOST = resolveListenFlag('--host') || '0.0.0.0';
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const PROJECTS_FILE = path.resolve(DATA_DIR, 'projects.json');
 const RENDER_JOBS_FILE = path.resolve(DATA_DIR, 'render_jobs.json');
+const ANALYSIS_CACHE_FILE = path.resolve(DATA_DIR, 'analysis_cache.json');
+const MAX_CACHE_ENTRIES = 60;
+const GEMINI_TIMEOUT_MS = Math.min(
+  180_000,
+  Math.max(15_000, Number(process.env.GEMINI_ANALYSIS_TIMEOUT_MS) || 90_000),
+);
 
 const blenderAdapter = createBlenderAdapter(process.env.BLENDER_WORKER_URL);
 const higgsfieldAdapter = createHiggsfieldAdapter(process.env.HIGGSFIELD_API_KEY);
+
+interface AnalysisCacheEntry {
+  analysis: AiFloorAnalysis;
+  modelUsed: string;
+  thinkingLevel?: string;
+  cachedAt: string;
+}
+
+const activeAnalyses = new Map<string, number>();
+
+function readAnalysisCache(): Record<string, AnalysisCacheEntry> {
+  ensureStorage();
+  try {
+    if (fs.existsSync(ANALYSIS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ANALYSIS_CACHE_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, AnalysisCacheEntry>;
+      }
+    }
+  } catch (err) {
+    console.warn('[ALTERIA AI] Failed reading analysis cache:', err);
+  }
+  return {};
+}
+
+function writeAnalysisCache(cache: Record<string, AnalysisCacheEntry>): void {
+  try {
+    ensureStorage();
+    const entries = Object.entries(cache).sort((a, b) =>
+      String(b[1].cachedAt).localeCompare(String(a[1].cachedAt)),
+    );
+    const trimmed = Object.fromEntries(entries.slice(0, MAX_CACHE_ENTRIES));
+    const tmpFile = `${ANALYSIS_CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(trimmed), 'utf-8');
+    fs.renameSync(tmpFile, ANALYSIS_CACHE_FILE);
+  } catch (err) {
+    console.warn('[ALTERIA AI] Failed writing analysis cache:', err);
+  }
+}
+
+
+class AnalysisHttpError extends Error {
+  statusCode: number;
+  stage: AnalysisProgressEvent['stage'];
+  constructor(message: string, statusCode = 502, stage: AnalysisProgressEvent['stage'] = 'failed') {
+    super(message);
+    this.statusCode = statusCode;
+    this.stage = stage;
+  }
+}
+
+async function runWithTimeout<T>(task: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new AnalysisHttpError(
+              `${label} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+              504,
+              'calling_gemini',
+            ),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  if (err instanceof AnalysisHttpError && (err.statusCode === 504 || err.statusCode === 503 || err.statusCode === 429)) {
+    return true;
+  }
+  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+  const status = (err as { statusCode?: number; status?: number })?.statusCode ?? (err as { status?: number })?.status;
+  if (status === 503 || status === 429 || status === 502 || status === 504 || status === 500) return true;
+  return /service_unavailable|high demand|overloaded|rate limit|resource_exhausted|timed out|timeout|econnreset|fetch failed/.test(msg);
+}
+
+const COMPACT_ANALYSIS_SYSTEM_INSTRUCTION = `You are ALTERIA 2.0's architectural floor-plan reconstruction engine. Convert ONLY the attached uploaded 2D drawing into accurate, non-overlapping rooms (X right, Z down, origin near 0,0) packed edge-to-edge along shared walls.
+Rules:
+1. Never reuse templates or invent rooms not visible in THIS drawing. Match exact floor count, use 0-based floor level (Ground Floor = 0, First Floor = 1, etc.), and align all floors to the same footprint origin.
+2. Give EVERY room a unique name on its floor (e.g., "Bathroom 1", "Bathroom 2", "Bedroom 1", "Bedroom 2"). Never emit duplicate room names on the same floor.
+3. Preserve original room proportions and footprint. For L-shaped or irregular rooms, include ordered polygon vertices in "boundary". Never arbitrarily shrink rooms into narrow strips.
+4. MANDATORY DOORS & OPENINGS: Detect every visible entrance door, internal door, sliding door, archway, and window. For EVERY opening, ALWAYS populate: connectsToRoom ("exterior" for exterior doors/windows/main entry, or the exact unique adjacent room name for internal doors), side (north/south/east/west), offsetRatio (0..1 along that wall), width (0.75-1.2m typical doors), isEntrance (true for main exterior entry, false otherwise), and swingDirection.
+5. If a door is unclear or ambiguous, still emit it with confidence < 0.55, source:"unknown", reviewRequired:true, and reviewReason instead of silently omitting it.
+6. Detect ALL legible rooms (living, dining, bedrooms, kitchen, bathrooms, toilets, corridors, porches, balconies, utility, staircase). Unclear/unlabeled spaces -> name:"Unclassified Room", type:"unclassified", source:"unknown", confidence<0.5.
+7. Set dimensionsEstimated:false ONLY when written dimension labels on the plan clearly determine that room's width/depth; otherwise set dimensionsEstimated:true and explain in scaleWarning.
+8. Include staircasePosition ONLY when visibly drawn; align x,z,width,length across floors and include style ("dog_leg" | "straight" | "l_shaped" | "u_shaped") and rotationDeg (0/90/180/270).
+9. Keep notes concise (max 4 short items).`;
 
 function ensureStorage(): void {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -143,6 +265,8 @@ const AI_ANALYSIS_JSON_SCHEMA = {
               z: { type: 'number' },
               width: { type: 'number' },
               length: { type: 'number' },
+              style: { type: 'string', enum: ['dog_leg', 'straight', 'l_shaped', 'u_shaped'] },
+              rotationDeg: { type: 'number' },
             },
             required: ['x', 'z', 'width', 'length'],
           },
@@ -174,16 +298,19 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                     'other',
                   ],
                 },
-                x: { type: 'number', description: 'Bounding-box minimum X coordinate.' },
-                z: { type: 'number', description: 'Bounding-box minimum Z coordinate.' },
-                width: { type: 'number', description: 'Bounding-box width.' },
-                depth: { type: 'number', description: 'Bounding-box depth.' },
+                x: { type: 'number' },
+                z: { type: 'number' },
+                width: { type: 'number' },
+                depth: { type: 'number' },
+                dimensionsEstimated: { type: 'boolean' },
                 boundary: {
                   type: 'array',
-                  description: 'Ordered polygon vertices around the actual room boundary. Use 3+ points; preserve L-shaped and irregular outlines.',
                   items: {
                     type: 'object',
-                    properties: { x: { type: 'number' }, z: { type: 'number' } },
+                    properties: {
+                      x: { type: 'number' },
+                      z: { type: 'number' },
+                    },
                     required: ['x', 'z'],
                   },
                 },
@@ -191,7 +318,7 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                 source: { type: 'string', enum: ['detected', 'inferred', 'confirmed', 'unknown'] },
                 notes: { type: 'string' },
               },
-              required: ['name', 'type', 'x', 'z', 'width', 'depth', 'confidence', 'source'],
+              required: ['name', 'type', 'x', 'z', 'width', 'depth', 'dimensionsEstimated', 'confidence', 'source'],
             },
           },
           openings: {
@@ -202,13 +329,32 @@ const AI_ANALYSIS_JSON_SCHEMA = {
                 type: { type: 'string', enum: ['door', 'window', 'sliding_door', 'archway', 'vent', 'gate'] },
                 label: { type: 'string' },
                 roomName: { type: 'string' },
+                connectsToRoom: { type: 'string' },
                 side: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
+                offsetRatio: { type: 'number' },
                 width: { type: 'number' },
-                offsetRatio: { type: 'number', description: 'Opening centre position along the wall, from 0 at wall start to 1 at wall end.' },
+                isEntrance: { type: 'boolean' },
+                swingDirection: {
+                  type: 'string',
+                  enum: ['inward_left', 'inward_right', 'outward_left', 'outward_right', 'sliding', 'fixed', 'none'],
+                },
+                reviewRequired: { type: 'boolean' },
+                reviewReason: { type: 'string' },
                 confidence: { type: 'number' },
                 source: { type: 'string', enum: ['detected', 'inferred', 'confirmed', 'unknown'] },
               },
-              required: ['type', 'roomName', 'side', 'width', 'confidence', 'source'],
+              required: [
+                'type',
+                'roomName',
+                'connectsToRoom',
+                'side',
+                'offsetRatio',
+                'width',
+                'isEntrance',
+                'swingDirection',
+                'confidence',
+                'source',
+              ],
             },
           },
         },
@@ -652,207 +798,474 @@ async function startServer() {
     });
   });
 
-  // Real server-side Gemini Vision architectural floor plan analysis
-  app.post('/api/ai/analyze-floorplan', async (req: Request, res: Response) => {
-    const parsed = AnalyzePlanRequestSchema.safeParse(req.body);
+  // Shared instrumented floor-plan analysis pipeline (used by both JSON and SSE streaming routes)
+  async function executeFloorPlanAnalysis(
+    rawBody: unknown,
+    emit: (ev: AnalysisProgressEvent) => void,
+  ): Promise<{
+    analysis: AiFloorAnalysis;
+    project: Project;
+    uploadId?: string;
+    revisionId?: string;
+    validation: ReturnType<typeof validateArchitecture>;
+    timings: AnalysisTimings;
+    cacheHit: boolean;
+  }> {
+    const tTotalStart = performance.now();
+    const elapsed = () => Math.round(performance.now() - tTotalStart);
+
+    const parsed = AnalyzePlanRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid analysis request', details: parsed.error.flatten() });
-      return;
+      throw new AnalysisHttpError(
+        `Invalid analysis request: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
+        400,
+        'preprocessing',
+      );
     }
 
     if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to run live AI floor plan analysis.',
-      });
-      return;
+      throw new AnalysisHttpError(
+        'Gemini API key is not configured on the server. Check GEMINI_API_KEY in Settings > Secrets.',
+        503,
+        'preprocessing',
+      );
     }
 
-    const { projectId, uploadId, imageBase64, mimeType, floorHint, userInstructions, pdfPage } = parsed.data;
+    const {
+      projectId,
+      uploadId,
+      imageBase64,
+      mimeType,
+      analysisBase64,
+      analysisMimeType,
+      floorHint,
+      userInstructions,
+      pdfPage,
+      analysisMode,
+      forceRefresh,
+      imageTransformKey,
+    } = parsed.data;
+
+    const safeProjId = safeId(projectId);
     const projects = readProjects();
-    const idx = projects.findIndex((p) => p.id === safeId(projectId));
+    const idx = projects.findIndex((p) => p.id === safeProjId);
     if (idx === -1) {
-      res.status(404).json({ error: 'Project not found' });
-      return;
+      throw new AnalysisHttpError('Project not found.', 404, 'preprocessing');
     }
 
-    // Resolve the EXACT uploaded plan asset (by uploadId, or latest uploaded plan — NEVER index 0 demo plan!)
     const plans = projects[idx].uploadedPlans;
     const assetIdx = uploadId
       ? plans.findIndex((p) => p.id === uploadId)
       : plans.length > 0
         ? plans.length - 1
         : -1;
-    if (uploadId && assetIdx < 0) {
-      res.status(404).json({ error: 'The selected upload was not found in this project. Please select the drawing again.' });
-      return;
-    }
     const targetAsset = assetIdx >= 0 ? plans[assetIdx] : undefined;
 
-    let resolvedBase64 = imageBase64 || '';
-    let resolvedMime: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | undefined = mimeType;
-
-    // Prefer reading the actual newly uploaded file directly from server storage to eliminate stale/cached client payloads
-    if (targetAsset?.serverPath) {
-      const safeName = path.basename(targetAsset.serverPath);
-      const diskPath = path.resolve(UPLOADS_DIR, safeName);
-      if (!diskPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(diskPath)) {
-        res.status(404).json({ error: 'The uploaded drawing file is missing from server storage. Please upload it again.' });
-        return;
-      }
-      const diskBytes = fs.readFileSync(diskPath);
-      resolvedBase64 = diskBytes.toString('base64');
-      if (
-        targetAsset.mimeType === 'image/png' ||
-        targetAsset.mimeType === 'image/jpeg' ||
-        targetAsset.mimeType === 'image/webp' ||
-        targetAsset.mimeType === 'application/pdf'
-      ) {
-        resolvedMime = targetAsset.mimeType;
-      }
+    const dedupeKey = `${safeProjId}:${targetAsset?.id ?? 'direct'}:${floorHint}:${analysisMode}`;
+    if (activeAnalyses.has(dedupeKey)) {
+      throw new AnalysisHttpError(
+        'Analysis is already running for this drawing. Please wait for it to finish.',
+        409,
+        'preprocessing',
+      );
     }
-
-    if (!resolvedBase64 || resolvedBase64.length < 20 || !resolvedMime) {
-      res.status(400).json({
-        error: 'No valid uploaded floor plan image or PDF found to analyze. Please upload a PNG, JPG, WebP, or PDF file.',
-      });
-      return;
-    }
-
-    if (targetAsset) {
-      targetAsset.processingStatus = 'analyzing';
-      targetAsset.processingError = undefined;
-      writeProjects(projects);
-    }
-
-    const regionPrompt =
-      floorHint === 'left_ground_right_first'
-        ? 'IMPORTANT: This drawing contains TWO floor plans side by side. The LEFT drawing is GROUND FLOOR (level 0). The RIGHT drawing is FIRST FLOOR (level 1). Reconstruct BOTH floors cleanly and align the staircase x, z coordinates vertically across both floors.'
-        : floorHint === 'top_ground_bottom_first'
-          ? 'This drawing contains Ground Floor on top (level 0) and First Floor below (level 1). Reconstruct both with aligned staircases.'
-          : resolvedMime === 'application/pdf'
-            ? `This is an architectural PDF document. Focus primarily on page ${pdfPage ?? targetAsset?.pdfPage ?? 1} and extract every clearly legible floor layout.`
-            : 'Analyze the visible floor plan layout(s) strictly from this uploaded image and return every clearly readable floor.';
+    activeAnalyses.set(dedupeKey, Date.now());
 
     try {
-      const mediaBlock =
-        resolvedMime === 'application/pdf'
-          ? {
-              type: 'document' as const,
-              mime_type: 'application/pdf' as const,
-              data: resolvedBase64,
-            }
-          : {
-              type: 'image' as const,
-              mime_type: resolvedMime,
-              data: resolvedBase64,
-            };
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        store: false,
-        system_instruction: `You are ALTERIA's architectural floor-plan reconstruction engine. Analyze ONLY the currently attached uploaded drawing. Use one consistent coordinate system per building: X increases right, Z increases down/south, origin near the top-left of the plan. Coordinates are proportional metres unless a legible dimension permits calibrated metric scale.
-Rules:
-1. Never reuse a template or invent rooms, labels, doors, windows, stairs, or dimensions not supported by THIS drawing.
-2. Return exactly the floors visible in THIS drawing. For a two-panel sheet, follow the user's stated panel arrangement and keep corresponding stair positions aligned.
-3. Trace each room's actual perimeter as an ordered polygon with at least 3 vertices. Preserve L-shapes, recesses, alcoves, and other irregular outlines; do NOT simplify every room to a rectangle.
-4. Also return x, z, width, and depth as the polygon's axis-aligned bounding box for compatibility. The boundary polygon is the authoritative room shape.
-5. Use shared coordinates for genuinely shared wall segments. Do not force unrelated room edges to touch, and do not fill unknown gaps with invented rooms.
-6. For every visible door/window/opening, identify its room, cardinal wall side, width, and offsetRatio: the opening centre's position along that wall from 0 (start) to 1 (end). Do not default all openings to wall centres unless the drawing actually shows them there.
-7. Mark directly legible geometry and labels as detected; estimates as inferred; unclear elements as unknown with confidence below 0.5. If uncertain, state it in notes and scaleWarning.
-8. Preserve relative proportions. Never claim exact real-world dimensions when no reliable scale is visible.
-9. Include staircase geometry only when a staircase is visible.`,
-        input: [
-          mediaBlock,
-          {
-            type: 'text',
-            text: `${regionPrompt}\nSource file: ${targetAsset?.fileName ?? 'uploaded_plan'}\n${userInstructions ? `User guidance: ${userInstructions}` : ''}\nReturn structured JSON matching the schema.`,
-          },
-        ],
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: AI_ANALYSIS_JSON_SCHEMA,
-        },
+      // Stage 1: Preprocessing & file identity hashing
+      const tPreStart = performance.now();
+      emit({
+        type: 'progress',
+        stage: 'preprocessing',
+        message: 'Reading uploaded drawing and preparing analysis input',
+        elapsedMs: elapsed(),
+        uploadId: targetAsset?.id,
       });
 
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        throw new Error('Gemini returned an empty response for this floor plan.');
+      let originalBase64 = imageBase64 || '';
+      let originalMime: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' | undefined = mimeType;
+
+      if (targetAsset?.serverPath) {
+        const safeName = path.basename(targetAsset.serverPath);
+        const diskPath = path.resolve(UPLOADS_DIR, safeName);
+        if (diskPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(diskPath)) {
+          originalBase64 = fs.readFileSync(diskPath).toString('base64');
+          if (
+            targetAsset.mimeType === 'image/png' ||
+            targetAsset.mimeType === 'image/jpeg' ||
+            targetAsset.mimeType === 'image/webp' ||
+            targetAsset.mimeType === 'application/pdf'
+          ) {
+            originalMime = targetAsset.mimeType;
+          }
+        }
       }
 
-      const jsonObj = JSON.parse(rawText);
-      const validated = AiFloorAnalysisSchema.safeParse(jsonObj);
-      if (!validated.success) {
-        throw new Error('AI response did not satisfy canonical architectural JSON schema.');
+      if (!originalBase64 || originalBase64.length < 20 || !originalMime) {
+        throw new AnalysisHttpError(
+          'No valid uploaded floor plan image or PDF found to analyze. Please upload a PNG, JPG, WebP, or PDF file.',
+          400,
+          'preprocessing',
+        );
       }
 
-      // Generate a brand-new building ID so Three.js always disposes previous geometry and builds fresh!
-      const freshBuildingId = `bldg-${crypto.randomUUID().slice(0, 8)}`;
-      const reconstructed = convertAiAnalysisToBuilding(validated.data, freshBuildingId);
-      const validationReport = validateArchitecture(reconstructed);
+      // Use client-optimized JPEG analysis image for raster images when provided & non-PDF
+      const useOptimizedImage =
+        originalMime !== 'application/pdf' && Boolean(analysisBase64 && analysisMimeType);
+      const sendBase64 = useOptimizedImage ? analysisBase64! : originalBase64;
+      const sendMime: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf' =
+        useOptimizedImage ? analysisMimeType! : originalMime;
 
-      // Re-read immediately before committing so edits/uploads made while Gemini was
-      // running are not overwritten by the stale project snapshot captured at request start.
-      const latestProjects = readProjects();
-      const latestIdx = latestProjects.findIndex((p) => p.id === safeId(projectId));
-      if (latestIdx < 0) throw new Error('Project was deleted while floor-plan analysis was running.');
-      const latestProject = latestProjects[latestIdx];
-      const latestAssetIdx = targetAsset
-        ? latestProject.uploadedPlans.findIndex((p) => p.id === targetAsset.id)
-        : -1;
-      if (targetAsset && latestAssetIdx < 0) {
-        throw new Error('The analyzed upload was removed before reconstruction could be saved.');
+      const contentHash = crypto.createHash('sha256').update(Buffer.from(originalBase64, 'base64')).digest('hex');
+      const normalizedInstructions = (userInstructions || '').trim().toLowerCase();
+      const effectiveTransform = (imageTransformKey || 'default').trim().toLowerCase();
+      const effectivePdfPage = originalMime === 'application/pdf' ? pdfPage ?? targetAsset?.pdfPage ?? 1 : 0;
+      const cacheKey = `${contentHash}|${effectiveTransform}|${floorHint}|${effectivePdfPage}|${analysisMode}|${normalizedInstructions}|${PROMPT_VERSION}`;
+      const preprocessMs = Math.round(performance.now() - tPreStart);
+
+      // Persist analyzing status
+      if (targetAsset) {
+        targetAsset.processingStatus = 'analyzing';
+        targetAsset.processingError = undefined;
+        writeProjects(projects);
       }
-      const nextPlans = latestProject.uploadedPlans.map((p, pIdx) =>
-        pIdx === latestAssetIdx
-          ? {
-              ...p,
-              processingStatus: 'completed' as const,
-              processingError: undefined,
+
+      // Stage 2: Content-addressed cache lookup (never crosses different images)
+      const tCacheStart = performance.now();
+      emit({
+        type: 'progress',
+        stage: 'checking_cache',
+        message: forceRefresh ? 'Skipping cache (fresh analysis requested)' : 'Checking analysis cache for exact drawing match',
+        elapsedMs: elapsed(),
+        uploadId: targetAsset?.id,
+      });
+
+      const cache = readAnalysisCache();
+      const cached = !forceRefresh ? cache[cacheKey] : undefined;
+      const cacheLookupMs = Math.round(performance.now() - tCacheStart);
+
+      let analysisData: AiFloorAnalysis;
+      let geminiApiMs = 0;
+      let parseMs = 0;
+      let modelUsed = cached?.modelUsed ?? '';
+      let thinkingLevelUsed = cached?.thinkingLevel;
+      let fallbackUsed = false;
+      let cacheHit = false;
+      let responseChars = 0;
+
+      if (cached) {
+        analysisData = cached.analysis;
+        cacheHit = true;
+        emit({
+          type: 'progress',
+          stage: 'parsing_response',
+          message: `Cache hit for identical drawing (${cached.modelUsed})`,
+          elapsedMs: elapsed(),
+          model: cached.modelUsed,
+          thinkingLevel: cached.thinkingLevel,
+          cacheHit: true,
+          uploadId: targetAsset?.id,
+        });
+      } else {
+        const regionPrompt =
+          floorHint === 'left_ground_right_first'
+            ? 'TWO floor plans side-by-side: LEFT = Ground Floor (level 0), RIGHT = First Floor (level 1). Reconstruct BOTH floors and align staircase x,z across both.'
+            : floorHint === 'top_ground_bottom_first'
+              ? 'TWO floor plans stacked: TOP = Ground Floor (level 0), BOTTOM = First Floor (level 1). Reconstruct both with aligned staircases.'
+              : sendMime === 'application/pdf'
+                ? `PDF document — analyze page ${effectivePdfPage} and extract every clearly legible floor layout.`
+                : 'Analyze all visible floor plan layout(s), rooms, openings, and staircases strictly from this drawing.';
+
+        const mediaBlock =
+          sendMime === 'application/pdf'
+            ? { type: 'document' as const, mime_type: 'application/pdf' as const, data: sendBase64 }
+            : { type: 'image' as const, mime_type: sendMime, data: sendBase64 };
+
+        const modelChain = resolveModelChain(analysisMode, { defaultTimeoutMs: GEMINI_TIMEOUT_MS });
+        const tGeminiStart = performance.now();
+        let rawText = '';
+        let lastErr: unknown = null;
+
+        for (let attemptIdx = 0; attemptIdx < modelChain.length; attemptIdx++) {
+          const attempt = modelChain[attemptIdx];
+          modelUsed = attempt.model;
+          thinkingLevelUsed = attempt.thinkingLevel;
+
+          emit({
+            type: 'progress',
+            stage: attemptIdx === 0 ? 'calling_gemini' : 'fallback_gemini',
+            message:
+              attemptIdx === 0
+                ? `Sending drawing to ${attempt.model} (${attempt.thinkingLevel}, timeout ${Math.round(attempt.timeoutMs / 1000)}s)`
+                : `Primary model busy/timed out — switching to ${attempt.model} (${attempt.thinkingLevel})`,
+            elapsedMs: elapsed(),
+            model: attempt.model,
+            thinkingLevel: attempt.thinkingLevel,
+            uploadId: targetAsset?.id,
+          });
+
+          if (attemptIdx > 0) fallbackUsed = true;
+
+          const heartbeat = setInterval(() => {
+            emit({
+              type: 'heartbeat',
+              stage: attemptIdx === 0 ? 'calling_gemini' : 'fallback_gemini',
+              message: `Waiting on ${attempt.model} (${Math.round(elapsed() / 1000)}s elapsed)`,
+              elapsedMs: elapsed(),
+              model: attempt.model,
+              thinkingLevel: attempt.thinkingLevel,
+              uploadId: targetAsset?.id,
+            });
+          }, 2000);
+
+          try {
+            const interaction = await runWithTimeout(
+              ai.interactions.create({
+                model: attempt.model,
+                store: false,
+                system_instruction: COMPACT_ANALYSIS_SYSTEM_INSTRUCTION,
+                generation_config: { thinking_level: attempt.thinkingLevel },
+                input: [
+                  mediaBlock,
+                  {
+                    type: 'text',
+                    text: `${regionPrompt}\nFile: ${targetAsset?.fileName ?? 'uploaded_plan'}${userInstructions?.trim() ? `\nGuidance: ${userInstructions.trim()}` : ''}\nReturn JSON matching schema.`,
+                  },
+                ],
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: AI_ANALYSIS_JSON_SCHEMA,
+                },
+              }),
+              attempt.timeoutMs,
+              `${attempt.model}`,
+            );
+
+            rawText = interaction.output_text?.trim() || '';
+            if (!rawText) {
+              throw new AnalysisHttpError(`${attempt.model} returned an empty response.`, 502, 'parsing_response');
             }
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const retryable = isRetryableGeminiError(err);
+            console.warn(
+              `[ALTERIA AI] [${targetAsset?.id ?? 'direct'}] attempt ${attemptIdx + 1}/${modelChain.length} (${attempt.model}) failed (retryable=${retryable}):`,
+              err instanceof Error ? err.message : err,
+            );
+            if (!retryable || attemptIdx === modelChain.length - 1) {
+              break;
+            }
+          } finally {
+            clearInterval(heartbeat);
+          }
+        }
+
+        geminiApiMs = Math.round(performance.now() - tGeminiStart);
+
+        if (lastErr) {
+          if (lastErr instanceof AnalysisHttpError) throw lastErr;
+          const msg = lastErr instanceof Error ? lastErr.message : 'Unexpected Gemini API error';
+          const status = isRetryableGeminiError(lastErr) ? 503 : 502;
+          throw new AnalysisHttpError(
+            status === 503
+              ? `Gemini Vision is temporarily overloaded or unavailable. Please retry in a moment. (${msg})`
+              : msg,
+            status,
+            'calling_gemini',
+          );
+        }
+
+        // Stage 3: Parse & validate JSON against canonical schema
+        responseChars = rawText.length;
+        const tParseStart = performance.now();
+        emit({
+          type: 'progress',
+          stage: 'parsing_response',
+          message: `Parsing structured architectural JSON (${responseChars} chars)`,
+          elapsedMs: elapsed(),
+          model: modelUsed,
+          thinkingLevel: thinkingLevelUsed,
+          uploadId: targetAsset?.id,
+        });
+
+        let jsonObj: unknown;
+        try {
+          jsonObj = JSON.parse(rawText);
+        } catch {
+          throw new AnalysisHttpError(
+            'Gemini returned malformed JSON for this drawing. Please retry or switch to Detailed mode.',
+            422,
+            'parsing_response',
+          );
+        }
+
+        if (jsonObj && typeof jsonObj === 'object' && Array.isArray((jsonObj as { floors?: unknown[] }).floors)) {
+          for (const fl of (jsonObj as { floors: Array<Record<string, unknown>> }).floors) {
+            const sp = fl.staircasePosition as { width?: number; length?: number } | undefined;
+            if (!fl.hasStaircase || !sp || !(Number(sp.width) > 0) || !(Number(sp.length) > 0)) {
+              delete fl.staircasePosition;
+            }
+          }
+        }
+
+        const validated = AiFloorAnalysisSchema.safeParse(jsonObj);
+        if (!validated.success) {
+          const issues = validated.error.issues.slice(0, 3).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+          throw new AnalysisHttpError(
+            `AI output did not match architectural schema (${issues}). Please retry.`,
+            422,
+            'parsing_response',
+          );
+        }
+        analysisData = validated.data;
+        parseMs = Math.round(performance.now() - tParseStart);
+
+        cache[cacheKey] = {
+          analysis: analysisData,
+          modelUsed,
+          thinkingLevel: thinkingLevelUsed,
+          cachedAt: new Date().toISOString(),
+        };
+        writeAnalysisCache(cache);
+      }
+
+      // Stage 4: Convert AI analysis into canonical building model
+      const tConvStart = performance.now();
+      emit({
+        type: 'progress',
+        stage: 'converting_canonical',
+        message: 'Reconstructing walls, openings, staircases, and rooms',
+        elapsedMs: elapsed(),
+        model: modelUsed,
+        cacheHit,
+        uploadId: targetAsset?.id,
+      });
+
+      const freshBuildingId = `bldg-${crypto.randomUUID().slice(0, 8)}`;
+      const reconstructed = convertAiAnalysisToBuilding(analysisData, freshBuildingId);
+      reconstructed.promptVersion = PROMPT_VERSION;
+      reconstructed.analysisModel = modelUsed;
+      reconstructed.analysisThinkingLevel = thinkingLevelUsed;
+      reconstructed.analysisFallbackUsed = fallbackUsed;
+      const canonicalConvertMs = Math.round(performance.now() - tConvStart);
+
+      // Stage 5: Architectural geometry validation
+      const tValStart = performance.now();
+      emit({
+        type: 'progress',
+        stage: 'validating_geometry',
+        message: 'Validating wall connectivity, openings, and furniture clearances',
+        elapsedMs: elapsed(),
+        model: modelUsed,
+        cacheHit,
+        uploadId: targetAsset?.id,
+      });
+
+      const validationReport = validateArchitecture(reconstructed);
+      const validateMs = Math.round(performance.now() - tValStart);
+
+      // Stage 6: Persist canonical building revision
+      const tPersistStart = performance.now();
+      emit({
+        type: 'progress',
+        stage: 'saving_model',
+        message: 'Saving new building revision and clearing stale renders',
+        elapsedMs: elapsed(),
+        model: modelUsed,
+        cacheHit,
+        uploadId: targetAsset?.id,
+      });
+
+      const latestProjects = readProjects();
+      const latestIdx = latestProjects.findIndex((p) => p.id === safeProjId);
+      if (latestIdx === -1) {
+        throw new AnalysisHttpError('Project was removed during analysis.', 404, 'saving_model');
+      }
+      const latestAssetIdx = targetAsset
+        ? latestProjects[latestIdx].uploadedPlans.findIndex((p) => p.id === targetAsset.id)
+        : -1;
+
+      const nextPlans = latestProjects[latestIdx].uploadedPlans.map((p, pIdx) =>
+        pIdx === latestAssetIdx
+          ? { ...p, processingStatus: 'completed' as const, processingError: undefined }
           : p,
       );
 
       const updatedProject = stampBuildingRevision(
         {
-          ...latestProject,
+          ...latestProjects[latestIdx],
           uploadedPlans: nextPlans,
           building: reconstructed,
           status: 'needs_calibration',
-          renders: [], // Clear previous building renders so stale previews never show for a newly reconstructed building
-          thumbnailUrl: targetAsset?.mimeType.startsWith('image/') ? targetAsset.dataUrl : latestProject.thumbnailUrl,
+          renders: [],
+          thumbnailUrl: targetAsset?.mimeType.startsWith('image/')
+            ? targetAsset.dataUrl
+            : latestProjects[latestIdx].thumbnailUrl,
           aiNotes: [
-            `Source drawing: ${targetAsset?.fileName ?? 'uploaded file'} (${targetAsset?.id ?? 'direct'})`,
-            ...validated.data.notes,
+            `Source drawing: ${targetAsset?.fileName ?? 'uploaded file'} (${targetAsset?.id ?? 'direct'}) · Model: ${modelUsed}${thinkingLevelUsed ? ` (${thinkingLevelUsed})` : ''}${cacheHit ? ' [cached]' : ''}`,
+            ...analysisData.notes,
           ],
           lastAiAnalyzedAt: new Date().toISOString(),
           lastModified: new Date().toISOString(),
         },
-        `Reconstructed from uploaded plan ${targetAsset?.fileName ?? ''} (${targetAsset?.id ?? 'upload'})`,
+        `Reconstructed from ${targetAsset?.fileName ?? 'uploaded plan'} (${targetAsset?.id ?? 'upload'}) via ${modelUsed}`,
       );
 
       if (latestAssetIdx >= 0) {
         updatedProject.uploadedPlans[latestAssetIdx] = {
-          ...updatedProject.uploadedPlans[assetIdx],
+          ...updatedProject.uploadedPlans[latestAssetIdx],
           analyzedRevisionId: updatedProject.building.revisionId,
+          promptVersion: PROMPT_VERSION,
+          analysisModel: modelUsed,
+          analysisFallbackUsed: fallbackUsed,
         };
       }
 
       latestProjects[latestIdx] = updatedProject;
       writeProjects(latestProjects);
+      const persistMs = Math.round(performance.now() - tPersistStart);
+      const totalMs = Math.round(performance.now() - tTotalStart);
 
-      res.json({
-        analysis: validated.data,
+      const timings: AnalysisTimings = {
+        preprocessMs,
+        cacheLookupMs,
+        geminiApiMs,
+        parseMs,
+        canonicalConvertMs,
+        validateMs,
+        persistMs,
+        totalMs,
+        modelUsed,
+        thinkingLevel: thinkingLevelUsed,
+        cacheHit,
+        fallbackUsed,
+        responseChars,
+      };
+
+      const floorsCount = reconstructed.floors.length;
+      const roomsCount = reconstructed.floors.reduce((acc, f) => acc + f.rooms.length, 0);
+      const openingsCount = reconstructed.floors.reduce((acc, f) => acc + f.openings.length, 0);
+      console.log(
+        `[ALTERIA AI] [${targetAsset?.id ?? 'direct'}] mode=${analysisMode} cache=${cacheHit ? 'HIT' : 'MISS'} model=${modelUsed}(${thinkingLevelUsed ?? 'default'})${fallbackUsed ? '[fallback]' : ''} opt=${useOptimizedImage} | preprocess=${preprocessMs}ms cacheLookup=${cacheLookupMs}ms geminiApi=${geminiApiMs}ms parse=${parseMs}ms convert=${canonicalConvertMs}ms validate=${validateMs}ms persist=${persistMs}ms total=${totalMs}ms | floors=${floorsCount} rooms=${roomsCount} openings=${openingsCount}`,
+      );
+
+      return {
+        analysis: analysisData,
         project: updatedProject,
         uploadId: targetAsset?.id,
         revisionId: updatedProject.building.revisionId,
         validation: validationReport,
-      });
+        timings,
+        cacheHit,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected Gemini API error';
       if (targetAsset) {
         const refreshed = readProjects();
-        const rIdx = refreshed.findIndex((p) => p.id === safeId(projectId));
+        const rIdx = refreshed.findIndex((p) => p.id === safeProjId);
         if (rIdx >= 0) {
           const pIdx = refreshed[rIdx].uploadedPlans.findIndex((p) => p.id === targetAsset.id);
           if (pIdx >= 0) {
@@ -862,8 +1275,107 @@ Rules:
           }
         }
       }
-      res.status(502).json({ error: msg, uploadId: targetAsset?.id });
+      throw err;
+    } finally {
+      activeAnalyses.delete(dedupeKey);
     }
+  }
+
+  // Real-time SSE endpoint emitting authentic backend stage timings & heartbeats
+  app.post('/api/ai/analyze-floorplan-stream', async (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) closed = true;
+    });
+
+    const emit = (event: AnalysisProgressEvent) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+
+    try {
+      const result = await executeFloorPlanAnalysis(req.body, emit);
+      emit({
+        type: 'complete',
+        stage: 'completed',
+        message: result.cacheHit
+          ? `Loaded verified analysis from cache in ${result.timings.totalMs}ms`
+          : `Analysis completed in ${(result.timings.totalMs / 1000).toFixed(1)}s via ${result.timings.modelUsed}`,
+        elapsedMs: result.timings.totalMs,
+        model: result.timings.modelUsed,
+        thinkingLevel: result.timings.thinkingLevel,
+        fallbackUsed: result.timings.fallbackUsed,
+        cacheHit: result.cacheHit,
+        timings: result.timings,
+        uploadId: result.uploadId,
+        revisionId: result.revisionId,
+        project: result.project,
+        analysis: result.analysis,
+        validation: result.validation,
+      });
+    } catch (err) {
+      const statusCode = err instanceof AnalysisHttpError ? err.statusCode : 502;
+      const stage = err instanceof AnalysisHttpError ? err.stage : 'failed';
+      const msg = err instanceof Error ? err.message : 'Unexpected analysis error.';
+      emit({
+        type: 'error',
+        stage,
+        message: msg,
+        error: msg,
+        statusCode,
+        elapsedMs: 0,
+      });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  // Backwards-compatible JSON endpoint sharing the exact same instrumented pipeline
+  app.post('/api/ai/analyze-floorplan', async (req: Request, res: Response) => {
+    try {
+      const result = await executeFloorPlanAnalysis(req.body, () => {});
+      res.json(result);
+    } catch (err) {
+      const statusCode = err instanceof AnalysisHttpError ? err.statusCode : 502;
+      const msg = err instanceof Error ? err.message : 'Unexpected Gemini API error';
+      res.status(statusCode).json({ error: msg });
+    }
+  });
+
+  // Deterministic zero-AI geometry rebuild for legacy projects (never mutates projects on GET)
+  app.post('/api/projects/:id/rebuild-geometry', (req: Request, res: Response) => {
+    const id = safeId(String(req.params.id));
+    const projects = readProjects();
+    const idx = projects.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    const repairFurniture = req.body?.repairFurniture !== false;
+    const rebuilt = rebuildLegacyBuildingGeometry(projects[idx].building, { repairFurniture });
+    const updatedProject = stampBuildingRevision(
+      {
+        ...projects[idx],
+        building: rebuilt.building,
+        renders: [],
+        lastModified: new Date().toISOString(),
+      },
+      `Rebuilt atomic walls & openings deterministically (${rebuilt.reattachedOpenings} opening(s) re-attached, ${rebuilt.movedFurnitureCount} item(s) adjusted)`,
+    );
+    projects[idx] = updatedProject;
+    writeProjects(projects);
+    res.json({
+      project: updatedProject,
+      movedFurnitureCount: rebuilt.movedFurnitureCount,
+      reattachedOpenings: rebuilt.reattachedOpenings,
+      unplacedOpenings: rebuilt.unplacedOpenings,
+    });
   });
 
   // Render job tracking across Three.js real-time captures and Blender Cycles external worker
@@ -1126,12 +1638,13 @@ Rules:
 
   // Vite middleware in dev, static dist in prod
   const isProd = process.env.NODE_ENV === 'production';
+  let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (!isProd) {
-    const vite = await createViteServer({
+    viteInstance = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteInstance.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -1140,9 +1653,19 @@ Rules:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     console.log(`ALTERIA 2.0 server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = async () => {
+    httpServer.close();
+    if (viteInstance) {
+      await viteInstance.close().catch(() => {});
+    }
+    process.exit(0);
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

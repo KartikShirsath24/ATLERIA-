@@ -18,10 +18,11 @@ import {
   isSolidFurniture,
 } from './circulationGrid';
 import {
+  classifyWallOverlap,
   collinearOverlapLength,
   computePolygonArea,
   computeRoomBounds,
-  computeRoomOverlapAreaApprox,
+  computeRoomInteriorOverlapArea,
   distance2D,
   getOpeningWorldSegment,
   getOrientedDoorSwingOBB,
@@ -183,6 +184,146 @@ function wallTouchesRoomBoundary(wall: Wall, room: Room, tol = 0.14): boolean {
   return maxWallRoomOverlap(wall, room, tol) >= 0.25;
 }
 
+export type SharedBoundaryKind = 'solid_wall' | 'door_passage' | 'archway_passage' | 'open_boundary';
+
+export interface SharedRoomBoundary {
+  roomAId: string;
+  roomBId: string;
+  kind: SharedBoundaryKind;
+  sharedLengthMeters: number;
+  openGapMeters: number;
+  wallIds: string[];
+  openingIds: string[];
+}
+
+const PASSAGE_TYPES = new Set(['door', 'sliding_door', 'archway', 'gate']);
+
+function computeOpenEdgeGap(
+  roomA: Room,
+  roomB: Room,
+  walls: Wall[],
+  edgeTol = 0.12,
+  minSharedLen = 0.75,
+): { sharedLength: number; maxGap: number } {
+  let bestShared = 0;
+  let bestGap = 0;
+  for (let i = 0; i < roomA.boundary.length; i++) {
+    const a1 = roomA.boundary[i];
+    const a2 = roomA.boundary[(i + 1) % roomA.boundary.length];
+    const dx = a2.x - a1.x;
+    const dz = a2.z - a1.z;
+    const edgeLen = Math.hypot(dx, dz);
+    if (edgeLen < minSharedLen) continue;
+    const ux = dx / edgeLen;
+    const uz = dz / edgeLen;
+
+    for (let j = 0; j < roomB.boundary.length; j++) {
+      const b1 = roomB.boundary[j];
+      const b2 = roomB.boundary[(j + 1) % roomB.boundary.length];
+      const overlap = collinearOverlapLength(a1, a2, b1, b2, edgeTol);
+      if (overlap < minSharedLen) continue;
+
+      const tb1 = (b1.x - a1.x) * ux + (b1.z - a1.z) * uz;
+      const tb2 = (b2.x - a1.x) * ux + (b2.z - a1.z) * uz;
+      const sh0 = Math.max(0, Math.min(tb1, tb2));
+      const sh1 = Math.min(edgeLen, Math.max(tb1, tb2));
+      const span = sh1 - sh0;
+      if (span < minSharedLen) continue;
+
+      const covered: Array<[number, number]> = [];
+      for (const w of walls) {
+        const wdx = w.end.x - w.start.x;
+        const wdz = w.end.z - w.start.z;
+        const wLen = Math.hypot(wdx, wdz);
+        if (wLen < 0.05) continue;
+        const dot = Math.abs((wdx / wLen) * ux + (wdz / wLen) * uz);
+        if (dot < 0.96) continue;
+        const perp = Math.abs((w.start.x - a1.x) * -uz + (w.start.z - a1.z) * ux);
+        if (perp > 0.14) continue;
+        const tw1 = (w.start.x - a1.x) * ux + (w.start.z - a1.z) * uz;
+        const tw2 = (w.end.x - a1.x) * ux + (w.end.z - a1.z) * uz;
+        const c0 = Math.max(sh0, Math.min(tw1, tw2));
+        const c1 = Math.min(sh1, Math.max(tw1, tw2));
+        if (c1 > c0 + 0.01) covered.push([c0, c1]);
+      }
+
+      covered.sort((p, q) => p[0] - q[0]);
+      let cursor = sh0;
+      let maxGap = 0;
+      for (const [c0, c1] of covered) {
+        if (c0 - cursor > maxGap) maxGap = c0 - cursor;
+        if (c1 > cursor) cursor = c1;
+      }
+      if (sh1 - cursor > maxGap) maxGap = sh1 - cursor;
+
+      if (span > bestShared) bestShared = span;
+      if (maxGap > bestGap) bestGap = maxGap;
+    }
+  }
+  return { sharedLength: Number(bestShared.toFixed(3)), maxGap: Number(bestGap.toFixed(3)) };
+}
+
+/**
+ * Classifies shared boundaries between rooms on a floor without inventing openings or
+ * modifying geometry. Distinguishes solid walls, door passages, archway passages, and
+ * open-plan boundaries (gap >= 0.75 m without a blocking wall).
+ */
+export function classifySharedRoomBoundaries(floor: Floor): SharedRoomBoundary[] {
+  const results: SharedRoomBoundary[] = [];
+  const wallById = new Map(floor.walls.map((w) => [w.id, w]));
+
+  for (let i = 0; i < floor.rooms.length; i++) {
+    for (let j = i + 1; j < floor.rooms.length; j++) {
+      const rA = floor.rooms[i];
+      const rB = floor.rooms[j];
+      const sharedWalls = floor.walls.filter(
+        (w) => wallTouchesRoomBoundary(w, rA) && wallTouchesRoomBoundary(w, rB),
+      );
+      const sharedWallIds = sharedWalls.map((w) => w.id);
+      const sharedOpenings = floor.openings.filter((op) => {
+        if (!PASSAGE_TYPES.has(op.type)) return false;
+        if (sharedWallIds.includes(op.wallId)) return true;
+        if (op.connectsRooms?.includes(rA.id) && op.connectsRooms?.includes(rB.id)) return true;
+        return false;
+      });
+
+      const edgeInfo = computeOpenEdgeGap(rA, rB, floor.walls);
+      const sharedWallLen = sharedWalls.reduce((sum, w) => sum + wallLength(w), 0);
+      const sharedLengthMeters = Number(Math.max(edgeInfo.sharedLength, sharedWallLen).toFixed(3));
+      if (sharedLengthMeters < 0.25 && sharedOpenings.length === 0) continue;
+
+      let kind: SharedBoundaryKind = 'solid_wall';
+      if (sharedOpenings.some((o) => o.type === 'archway')) {
+        kind = 'archway_passage';
+      } else if (sharedOpenings.length > 0) {
+        kind = 'door_passage';
+      } else if (edgeInfo.maxGap >= 0.75) {
+        kind = 'open_boundary';
+      } else if (sharedWalls.length === 0) {
+        continue;
+      }
+
+      // Ensure wallIds stays unique and reflects valid walls on the floor
+      const uniqueWallIds = Array.from(
+        new Set([
+          ...sharedWallIds,
+          ...sharedOpenings.map((o) => o.wallId).filter((wid) => wallById.has(wid)),
+        ]),
+      );
+      results.push({
+        roomAId: rA.id,
+        roomBId: rB.id,
+        kind,
+        sharedLengthMeters,
+        openGapMeters: edgeInfo.maxGap,
+        wallIds: uniqueWallIds,
+        openingIds: sharedOpenings.map((o) => o.id),
+      });
+    }
+  }
+  return results;
+}
+
 /**
  * Deterministically enriches rooms with bounding dimensions, linked wall IDs,
  * opening IDs, connected room adjacency, and cross-floor staircase core links.
@@ -257,63 +398,10 @@ export function enrichBuildingRelationships(building: CanonicalBuilding): Canoni
         }
         // Check directly abutting edges (open-plan boundary or partial wing wall leaving >= 0.75m open gap)
         if (!connected.has(other.id)) {
-          let foundOpenEdge = false;
-        for (let i = 0; i < room.boundary.length && !foundOpenEdge; i++) {
-          const a1 = room.boundary[i];
-          const a2 = room.boundary[(i + 1) % room.boundary.length];
-          for (let j = 0; j < other.boundary.length; j++) {
-            const b1 = other.boundary[j];
-            const b2 = other.boundary[(j + 1) % other.boundary.length];
-            const overlap = collinearOverlapLength(a1, a2, b1, b2, 0.12);
-            if (overlap < 0.75) continue;
-
-            // Compute exact shared interval [sh0, sh1] along edge a1 -> a2
-            const dx = a2.x - a1.x;
-            const dz = a2.z - a1.z;
-            const edgeLen = Math.hypot(dx, dz);
-            if (edgeLen < 0.75) continue;
-            const ux = dx / edgeLen;
-            const uz = dz / edgeLen;
-            const tb1 = (b1.x - a1.x) * ux + (b1.z - a1.z) * uz;
-            const tb2 = (b2.x - a1.x) * ux + (b2.z - a1.z) * uz;
-            const sh0 = Math.max(0, Math.min(tb1, tb2));
-            const sh1 = Math.min(edgeLen, Math.max(tb1, tb2));
-            if (sh1 - sh0 < 0.75) continue;
-
-            // Collect collinear wall intervals covering [sh0, sh1]
-            const covered: Array<[number, number]> = [];
-            for (const w of updatedWalls) {
-              const wdx = w.end.x - w.start.x;
-              const wdz = w.end.z - w.start.z;
-              const wLen = Math.hypot(wdx, wdz);
-              if (wLen < 0.05) continue;
-              const dot = Math.abs((wdx / wLen) * ux + (wdz / wLen) * uz);
-              if (dot < 0.96) continue;
-              const perp = Math.abs((w.start.x - a1.x) * -uz + (w.start.z - a1.z) * ux);
-              if (perp > 0.14) continue;
-              const tw1 = (w.start.x - a1.x) * ux + (w.start.z - a1.z) * uz;
-              const tw2 = (w.end.x - a1.x) * ux + (w.end.z - a1.z) * uz;
-              const c0 = Math.max(sh0, Math.min(tw1, tw2));
-              const c1 = Math.min(sh1, Math.max(tw1, tw2));
-              if (c1 > c0 + 0.01) covered.push([c0, c1]);
-            }
-
-            covered.sort((p, q) => p[0] - q[0]);
-            let cursor = sh0;
-            let maxGap = 0;
-            for (const [c0, c1] of covered) {
-              if (c0 - cursor > maxGap) maxGap = c0 - cursor;
-              if (c1 > cursor) cursor = c1;
-            }
-            if (sh1 - cursor > maxGap) maxGap = sh1 - cursor;
-
-            if (maxGap >= 0.75) {
-              connected.add(other.id);
-              foundOpenEdge = true;
-              break;
-            }
+          const { maxGap } = computeOpenEdgeGap(room, other, updatedWalls);
+          if (maxGap >= 0.75) {
+            connected.add(other.id);
           }
-        }
         }
       }
 
@@ -444,7 +532,14 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'connectivity',
           `${floor.name}: Wall ${wall.id} is unusually short (${len.toFixed(2)} m).`,
           'Merge or remove micro-segments created during plan tracing.',
-          { floorId: floor.id, entityId: wall.id, entityLabel: wall.id },
+          {
+            floorId: floor.id,
+            entityId: wall.id,
+            entityIds: [wall.id],
+            entityLabel: wall.id,
+            code: 'MICRO_WALL',
+            measurements: { wallLengthMeters: Number(len.toFixed(3)) },
+          },
         );
         continue;
       }
@@ -465,25 +560,60 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'connectivity',
             `${floor.name}: Wall ${wall.id} ${ep.label} (${ep.pt.x.toFixed(2)}, ${ep.pt.z.toFixed(2)}) is unconnected.`,
             'Verify whether this represents an intentional open doorway pier or needs snapping to an adjacent wall.',
-            { floorId: floor.id, entityId: wall.id, entityLabel: wall.id },
+            {
+              floorId: floor.id,
+              entityId: wall.id,
+              entityIds: [wall.id],
+              entityLabel: wall.id,
+              code: 'UNCONNECTED_WALL',
+              measurements: { x: Number(ep.pt.x.toFixed(3)), z: Number(ep.pt.z.toFixed(3)) },
+            },
           );
         }
       }
     }
 
-    // 2. Duplicate wall detection & 3. Wall intersection detection
+    // 2. Duplicate wall detection (exact duplicates vs partial collinear overlaps) & 3. Wall intersection detection
     for (let i = 0; i < floor.walls.length; i++) {
       for (let j = i + 1; j < floor.walls.length; j++) {
         const a = floor.walls[i];
         const b = floor.walls[j];
-        const overlap = collinearOverlapLength(a.start, a.end, b.start, b.end, 0.09);
-        if (overlap >= 0.35) {
+        const ov = classifyWallOverlap(a.start, a.end, b.start, b.end, 0.09, 0.09, 0.35);
+        if (ov.kind === 'exact_duplicate') {
           push(
             'error',
             'duplicate_wall',
-            `${floor.name}: Walls ${a.id} and ${b.id} overlap collinearly by ${overlap.toFixed(2)} m.`,
+            `${floor.name}: Walls ${a.id} and ${b.id} are exact duplicates (overlap ${ov.overlapLength.toFixed(2)} m, endpoint delta ${ov.maxEndpointDelta.toFixed(2)} m).`,
+            'Remove the duplicate wall segment so wall thickness and openings do not double-stack.',
+            {
+              floorId: floor.id,
+              entityId: a.id,
+              entityIds: [a.id, b.id],
+              entityLabel: `${a.id} / ${b.id}`,
+              code: 'EXACT_DUPLICATE_WALL',
+              measurements: {
+                overlapMeters: Number(ov.overlapLength.toFixed(3)),
+                maxEndpointDeltaMeters: Number(ov.maxEndpointDelta.toFixed(3)),
+              },
+            },
+          );
+        } else if (ov.kind === 'partial_collinear') {
+          push(
+            'error',
+            'duplicate_wall',
+            `${floor.name}: Walls ${a.id} and ${b.id} overlap collinearly by ${ov.overlapLength.toFixed(2)} m.`,
             'Merge or delete the redundant wall segment so wall thickness and openings do not double-stack.',
-            { floorId: floor.id, entityId: a.id, entityLabel: `${a.id} / ${b.id}` },
+            {
+              floorId: floor.id,
+              entityId: a.id,
+              entityIds: [a.id, b.id],
+              entityLabel: `${a.id} / ${b.id}`,
+              code: 'COLLINEAR_WALL_OVERLAP',
+              measurements: {
+                overlapMeters: Number(ov.overlapLength.toFixed(3)),
+                maxEndpointDeltaMeters: Number(ov.maxEndpointDelta.toFixed(3)),
+              },
+            },
           );
         } else if (segmentsProperlyIntersect(a.start, a.end, b.start, b.end, 0.05)) {
           push(
@@ -491,7 +621,13 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'intersection',
             `${floor.name}: Walls ${a.id} and ${b.id} cross through each other.`,
             'Split intersecting walls at their junction point to ensure clean corner topology and accurate room bounds.',
-            { floorId: floor.id, entityId: a.id, entityLabel: `${a.id} × ${b.id}` },
+            {
+              floorId: floor.id,
+              entityId: a.id,
+              entityIds: [a.id, b.id],
+              entityLabel: `${a.id} × ${b.id}`,
+              code: 'WALL_INTERSECTION',
+            },
           );
         }
       }
@@ -508,11 +644,25 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'room_boundary',
           `${floor.name}: Room "${room.name}" has an invalid or degenerate polygon (${area.toFixed(2)} m²).`,
           'Redefine at least 3 distinct perimeter vertices forming a closed area.',
-          { floorId: floor.id, entityId: room.id, entityLabel: room.name },
+          {
+            floorId: floor.id,
+            entityId: room.id,
+            entityIds: [room.id],
+            roomId: room.id,
+            entityLabel: room.name,
+            code: 'INVALID_ROOM_POLYGON',
+            measurements: { areaSqm: Number(area.toFixed(3)), vertexCount: room.boundary.length },
+          },
         );
       } else {
         const isEst = room.dimensionsEstimated ?? !building.calibration.isCalibrated;
         const estSuffix = isEst ? ' [estimated]' : '';
+        const dimMeasurements = {
+          widthMeters: Number(rb.width.toFixed(2)),
+          depthMeters: Number(rb.depth.toFixed(2)),
+          areaSqm: Number(area.toFixed(2)),
+          minSpanMeters: Number(minSpan.toFixed(2)),
+        };
         // Realistic minimum dimension checks per room type
         if (room.type === 'bedroom' && (minSpan < 2.1 || area < 6.5)) {
           push(
@@ -520,7 +670,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'dimensions',
             `${floor.name}: Bedroom "${room.name}" appears cramped (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m, ${area.toFixed(1)} m²)${estSuffix}.`,
             'Check floor plan proportions or calibrate scale so bedrooms remain usable (typically ≥ 2.4 m wide).',
-            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+            { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst, code: 'ROOM_TOO_SMALL', measurements: dimMeasurements },
           );
         } else if ((room.type === 'living' || room.type === 'living_dining') && minSpan < 2.4) {
           push(
@@ -528,7 +678,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'dimensions',
             `${floor.name}: Living space "${room.name}" is unusually narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
             'Verify drawing aspect ratio and calibrate scale using a known wall dimension.',
-            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+            { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst, code: 'ROOM_TOO_SMALL', measurements: dimMeasurements },
           );
         } else if (room.type === 'kitchen' && minSpan < 1.4) {
           push(
@@ -536,7 +686,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'dimensions',
             `${floor.name}: Kitchen "${room.name}" is too narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
             'Ensure clear aisle space in front of kitchen counters (≥ 1.5 m recommended).',
-            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+            { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst, code: 'ROOM_TOO_SMALL', measurements: dimMeasurements },
           );
         } else if ((room.type === 'bathroom' || room.type === 'toilet') && minSpan < 1.0) {
           push(
@@ -544,7 +694,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'dimensions',
             `${floor.name}: Bathroom "${room.name}" is too narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
             'Confirm actual bathroom width from the drawing or calibrate scale.',
-            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+            { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst, code: 'ROOM_TOO_SMALL', measurements: dimMeasurements },
           );
         } else if (room.type === 'corridor' && minSpan < 0.8) {
           push(
@@ -552,7 +702,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             'dimensions',
             `${floor.name}: Corridor "${room.name}" is narrower than 0.80 m (${minSpan.toFixed(2)} m)${estSuffix}.`,
             'Widen passage or check wall spacing for comfortable walking clearance.',
-            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+            { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst, code: 'ROOM_TOO_SMALL', measurements: dimMeasurements },
           );
         }
       }
@@ -562,7 +712,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'room_boundary',
           `${floor.name}: "${room.name}" is unclassified and needs manual room verification.`,
           'Open the room editor in AI Architect to assign its actual room type from the drawing.',
-          { floorId: floor.id, entityId: room.id, entityLabel: room.name },
+          { floorId: floor.id, entityId: room.id, entityIds: [room.id], roomId: room.id, entityLabel: room.name, code: 'UNCLASSIFIED_ROOM' },
         );
       }
     }
@@ -571,14 +721,27 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
       for (let j = i + 1; j < floor.rooms.length; j++) {
         const rA = floor.rooms[i];
         const rB = floor.rooms[j];
-        const ovArea = computeRoomOverlapAreaApprox(rA.boundary, rB.boundary);
-        if (ovArea >= 0.45) {
+        const ov = computeRoomInteriorOverlapArea(rA.boundary, rB.boundary, 0.05, 0.25);
+        if (ov.isMeaningful) {
           push(
             'error',
             'room_boundary',
-            `${floor.name}: Rooms "${rA.name}" and "${rB.name}" overlap by ~${ovArea.toFixed(1)} m².`,
+            `${floor.name}: Rooms "${rA.name}" and "${rB.name}" overlap by ${ov.areaSqm.toFixed(2)} m².`,
             'Trim the overlapping room polygon vertices so spaces share walls without overlapping slabs.',
-            { floorId: floor.id, entityId: rA.id, entityLabel: `${rA.name} / ${rB.name}` },
+            {
+              floorId: floor.id,
+              entityId: rA.id,
+              entityIds: [rA.id, rB.id],
+              roomId: rA.id,
+              neighborRoomId: rB.id,
+              neighborRoomName: rB.name,
+              entityLabel: `${rA.name} / ${rB.name}`,
+              code: 'ROOM_OVERLAP',
+              measurements: {
+                overlapAreaSqm: ov.areaSqm,
+                maxEncroachmentMeters: ov.maxDepthMeters,
+              },
+            },
           );
         }
       }
@@ -596,7 +759,13 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           category,
           `${floor.name}: Opening "${op.label ?? op.id}" references missing wall "${op.wallId}".`,
           'Re-attach this opening to an existing host wall on the same floor.',
-          { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
+          {
+            floorId: floor.id,
+            entityId: op.id,
+            entityIds: [op.id, op.wallId],
+            entityLabel: op.label ?? op.id,
+            code: 'OPENING_MISSING_WALL',
+          },
         );
         continue;
       }
@@ -611,7 +780,18 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           category,
           `${floor.name}: "${op.label ?? op.id}" extends beyond host wall ${wall.id} (${len.toFixed(2)} m).`,
           'Adjust opening offset or reduce width so jambs sit inside the host wall length.',
-          { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
+          {
+            floorId: floor.id,
+            entityId: op.id,
+            entityIds: [op.id, wall.id],
+            entityLabel: op.label ?? op.id,
+            code: 'OPENING_OUT_OF_BOUNDS',
+            measurements: {
+              openingWidthMeters: op.width,
+              offsetAlongWallMeters: op.offsetAlongWall,
+              wallLengthMeters: Number(len.toFixed(3)),
+            },
+          },
         );
       }
       if (op.sillHeight + op.height > wall.height + 0.02) {
@@ -620,7 +800,17 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           category,
           `${floor.name}: "${op.label ?? op.id}" head height (${(op.sillHeight + op.height).toFixed(2)} m) exceeds wall height (${wall.height.toFixed(2)} m).`,
           'Reduce opening height/sill height or increase floor ceiling height.',
-          { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
+          {
+            floorId: floor.id,
+            entityId: op.id,
+            entityIds: [op.id, wall.id],
+            entityLabel: op.label ?? op.id,
+            code: 'OPENING_HEAD_HEIGHT_EXCEEDED',
+            measurements: {
+              headHeightMeters: Number((op.sillHeight + op.height).toFixed(3)),
+              wallHeightMeters: wall.height,
+            },
+          },
         );
       }
 
@@ -650,8 +840,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             {
               floorId: floor.id,
               entityId: op.id,
+              entityIds: [op.id, wall.id],
               entityLabel: op.label ?? op.id,
               openingSource: op.source,
+              code: 'DOOR_REVIEW_REQUIRED',
+              measurements: { confidence: Number(op.confidence.toFixed(3)) },
             },
           );
         }
@@ -661,14 +854,25 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           for (const otherWall of floor.walls) {
             if (otherWall.id === wall.id) continue;
             const crossesOpening = segmentsProperlyIntersect(seg.start, seg.end, otherWall.start, otherWall.end, 0.03);
-            const sealedCollinear = collinearOverlapLength(seg.start, seg.end, otherWall.start, otherWall.end, 0.1) >= 0.25;
+            const sealedLen = collinearOverlapLength(seg.start, seg.end, otherWall.start, otherWall.end, 0.1);
+            const sealedCollinear = sealedLen >= 0.25;
             if (crossesOpening || sealedCollinear) {
               push(
                 'error',
                 'door_alignment',
                 `${floor.name}: Wall ${otherWall.id} overlaps and blocks door "${op.label ?? op.id}".`,
                 'Remove or split the blocking wall segment so the doorway cutout stays open.',
-                { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
+                {
+                  floorId: floor.id,
+                  entityId: op.id,
+                  entityIds: [op.id, otherWall.id, wall.id],
+                  entityLabel: op.label ?? op.id,
+                  code: 'DOOR_BLOCKED_BY_WALL',
+                  measurements: {
+                    collinearOverlapMeters: Number(sealedLen.toFixed(3)),
+                    crossesOpening: crossesOpening ? 1 : 0,
+                  },
+                },
               );
             }
           }
@@ -692,7 +896,14 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             category,
             `${floor.name}: Openings "${prev.label ?? prev.id}" and "${curr.label ?? curr.id}" overlap on wall ${wallId}.`,
             'Slide one opening along the wall to leave at least 0.10 m pier clearance.',
-            { floorId: floor.id, entityId: curr.id, entityLabel: curr.label ?? curr.id },
+            {
+              floorId: floor.id,
+              entityId: curr.id,
+              entityIds: [prev.id, curr.id, wallId],
+              entityLabel: curr.label ?? curr.id,
+              code: 'OVERLAPPING_OPENINGS',
+              measurements: { overlapMeters: Number((prevEnd - currStart).toFixed(3)) },
+            },
           );
         }
       }
@@ -706,7 +917,19 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'structural',
           `${floor.name}: Column ${col.id} dimensions appear undersized (${col.width.toFixed(2)}×${col.depth.toFixed(2)}×${col.height.toFixed(2)} m).`,
           'Confirm structural column size and match floor clear height.',
-          { floorId: floor.id, entityId: col.id, entityLabel: col.id },
+          {
+            floorId: floor.id,
+            entityId: col.id,
+            entityIds: [col.id],
+            entityLabel: col.id,
+            code: 'COLUMN_UNDERSIZED',
+            measurements: {
+              widthMeters: col.width,
+              depthMeters: col.depth,
+              heightMeters: col.height,
+              floorHeightMeters: floor.height,
+            },
+          },
         );
       }
     }
@@ -949,7 +1172,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
         'staircase_alignment',
         `Staircase core present on only one level between ${lower.name} and ${upper.name}.`,
         'Add or link a matching vertical stairwell opening on the adjacent floor.',
-        { floorId: upper.id },
+        {
+          floorId: upper.id,
+          entityIds: [lower.id, upper.id],
+          code: 'STAIRCASE_MISSING_PAIRED_LEVEL',
+        },
       );
       continue;
     }
@@ -965,7 +1192,14 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'staircase_alignment',
           `Staircase core misaligned by ${delta.toFixed(2)} m between ${lower.name} and ${upper.name}.`,
           'Align the X/Z anchor coordinates of both staircase cores so the stairwell rises cleanly.',
-          { floorId: upper.id, entityId: closest.id, entityLabel: closest.id },
+          {
+            floorId: upper.id,
+            entityId: closest.id,
+            entityIds: [ls.id, closest.id],
+            entityLabel: closest.id,
+            code: 'STAIRCASE_MISALIGNED',
+            measurements: { offsetMeters: Number(delta.toFixed(3)) },
+          },
         );
       } else if (sizeDelta > 0.25) {
         push(
@@ -973,7 +1207,14 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'staircase_alignment',
           `Staircase footprint differs by ${sizeDelta.toFixed(2)} m between ${lower.name} and ${upper.name}.`,
           'Match width and length across floors to maintain uniform stairwell headroom.',
-          { floorId: upper.id, entityId: closest.id, entityLabel: closest.id },
+          {
+            floorId: upper.id,
+            entityId: closest.id,
+            entityIds: [ls.id, closest.id],
+            entityLabel: closest.id,
+            code: 'STAIRCASE_SIZE_MISMATCH',
+            measurements: { sizeDeltaMeters: Number(sizeDelta.toFixed(3)) },
+          },
         );
       }
     }
@@ -988,13 +1229,26 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     const depthDiff = Math.abs((fB.maxZ - fB.minZ) - (fA.maxZ - fA.minZ));
     const shiftX = Math.max(Math.abs(fB.minX - fA.minX), Math.abs(fB.maxX - fA.maxX));
     const shiftZ = Math.max(Math.abs(fB.minZ - fA.minZ), Math.abs(fB.maxZ - fA.maxZ));
+    const edgeShift = Math.max(shiftX, shiftZ);
+    const footprintMeasurements = {
+      widthDiffMeters: Number(widthDiff.toFixed(3)),
+      depthDiffMeters: Number(depthDiff.toFixed(3)),
+      shiftXMeters: Number(shiftX.toFixed(3)),
+      shiftZMeters: Number(shiftZ.toFixed(3)),
+      edgeShiftMeters: Number(edgeShift.toFixed(3)),
+    };
     if (shiftX > 1.5 || shiftZ > 1.5 || widthDiff > 1.2 || depthDiff > 1.2) {
       push(
         shiftX > 2.5 || shiftZ > 2.5 ? 'error' : 'warning',
         'footprint',
-        `${sortedFloors[i + 1].name} footprint is misaligned with ${sortedFloors[i].name} (ΔW ${widthDiff.toFixed(2)} m, ΔD ${depthDiff.toFixed(2)} m, edge shift ${Math.max(shiftX, shiftZ).toFixed(2)} m).`,
+        `${sortedFloors[i + 1].name} footprint is misaligned with ${sortedFloors[i].name} (ΔW ${widthDiff.toFixed(2)} m, ΔD ${depthDiff.toFixed(2)} m, edge shift ${edgeShift.toFixed(2)} m).`,
         'Align upper-floor exterior walls to the Ground Floor footprint unless intentional cantilevers exist.',
-        { floorId: sortedFloors[i + 1].id },
+        {
+          floorId: sortedFloors[i + 1].id,
+          entityIds: [sortedFloors[i].id, sortedFloors[i + 1].id],
+          code: 'FLOOR_MISALIGNMENT',
+          measurements: footprintMeasurements,
+        },
       );
     } else if (widthDiff > 0.25 || depthDiff > 0.25) {
       push(
@@ -1002,7 +1256,41 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
         'footprint',
         `${sortedFloors[i + 1].name} projects slightly beyond ${sortedFloors[i].name} (ΔW ${widthDiff.toFixed(2)} m, ΔD ${depthDiff.toFixed(2)} m).`,
         'Acceptable for architectural overhangs above verandahs or porticos; verify against structural beams.',
-        { floorId: sortedFloors[i + 1].id },
+        {
+          floorId: sortedFloors[i + 1].id,
+          entityIds: [sortedFloors[i].id, sortedFloors[i + 1].id],
+          code: 'FLOOR_PROJECTION',
+          measurements: footprintMeasurements,
+        },
+      );
+    }
+  }
+
+  // Flag unusually elongated single-floor or overall building footprints (non-mutating diagnostic)
+  for (const floor of sortedFloors) {
+    const fb = floorFootprintBounds(floor);
+    if (!fb) continue;
+    const fw = fb.maxX - fb.minX;
+    const fd = fb.maxZ - fb.minZ;
+    const minDim = Math.min(fw, fd);
+    const maxDim = Math.max(fw, fd);
+    if (minDim > 0.5 && maxDim / minDim > 2.6) {
+      const ratio = maxDim / minDim;
+      push(
+        'warning',
+        'footprint',
+        `${floor.name} footprint is unusually elongated (${fw.toFixed(2)} m × ${fd.toFixed(2)} m, ratio ${ratio.toFixed(2)}:1).`,
+        'Verify that extracted rooms match the source floor plan aspect ratio before calibrating or rebuilding.',
+        {
+          floorId: floor.id,
+          entityIds: [floor.id],
+          code: 'FOOTPRINT_ASPECT_RATIO',
+          measurements: {
+            widthMeters: Number(fw.toFixed(2)),
+            depthMeters: Number(fd.toFixed(2)),
+            aspectRatio: Number(ratio.toFixed(2)),
+          },
+        },
       );
     }
   }
@@ -1045,7 +1333,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
         'connectivity',
         `${sortedFloors[0].name}: Missing external entrance door.`,
         'Add or mark at least one external entrance door in AI Architect before building the 3D house.',
-        { floorId: sortedFloors[0].id },
+        {
+          floorId: sortedFloors[0].id,
+          entityIds: [sortedFloors[0].id],
+          code: 'MISSING_ENTRANCE',
+        },
       );
     }
 
@@ -1092,6 +1384,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           {
             floorId: floor.id,
             entityId: r.id,
+            entityIds: best ? [r.id, best.neighbor.id, best.wall.id] : [r.id],
             roomId: r.id,
             entityLabel: r.name,
             suggestedWallId: best?.wall.id,
@@ -1100,6 +1393,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             neighborRoomName: best?.neighbor.name,
             openingSource: best?.openingSource,
             code: 'ROOM_UNREACHABLE',
+            ...(best ? { measurements: { sharedWallLengthMeters: best.length } } : {}),
           },
         );
       }
@@ -1126,6 +1420,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
             {
               floorId: floor.id,
               entityId: r.id,
+              entityIds: best ? [r.id, best.neighbor.id, best.wall.id] : [r.id],
               roomId: r.id,
               entityLabel: r.name,
               suggestedWallId: best?.wall.id,
@@ -1133,6 +1428,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
               neighborRoomId: best?.neighbor.id,
               neighborRoomName: best?.neighbor.name,
               code: 'ROOM_UNREACHABLE',
+              ...(best ? { measurements: { sharedWallLengthMeters: best.length } } : {}),
             },
           );
         }
@@ -1150,7 +1446,16 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
       'footprint',
       `Scale calibration not yet confirmed — ${estimatedRoomIds.length}/${allRooms.length} room dimension(s) are proportional estimates (${building.footprint.width.toFixed(2)} m × ${building.footprint.depth.toFixed(2)} m).`,
       'Enter one known real-world measurement (room span or overall building width/depth) in AI Architect Scale Calibration.',
-      { dimensionsEstimated: true },
+      {
+        dimensionsEstimated: true,
+        code: 'SCALE_UNCALIBRATED',
+        measurements: {
+          estimatedRooms: estimatedRoomIds.length,
+          totalRooms: allRooms.length,
+          footprintWidthMeters: building.footprint.width,
+          footprintDepthMeters: building.footprint.depth,
+        },
+      },
     );
   }
 

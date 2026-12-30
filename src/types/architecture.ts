@@ -280,6 +280,8 @@ export interface ValidationIssue {
   openingSource?: ProvenanceSource;
   dimensionsEstimated?: boolean;
   code?: string;
+  entityIds?: string[];
+  measurements?: Record<string, number>;
 }
 
 export interface RoomConnectivitySummary {

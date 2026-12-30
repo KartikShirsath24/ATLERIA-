@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyScaleCalibration,
+  classifyWallOverlap,
   computePolygonArea,
+  computeRoomInteriorOverlapArea,
   computeWallSegments,
   ensureCCW,
   isRectInsidePolygon,
@@ -23,7 +25,11 @@ import { buildSeedTwoFloorBuilding, createSeedProject } from '../data/seedProjec
 import { generateBlenderPythonScript } from './blenderExporter';
 import * as THREE from 'three';
 import { AiFloorAnalysisSchema, PROMPT_VERSION, resolveModelChain } from './validation';
-import { enrichBuildingRelationships, validateArchitecture } from './architecturalValidator';
+import {
+  classifySharedRoomBoundaries,
+  enrichBuildingRelationships,
+  validateArchitecture,
+} from './architecturalValidator';
 import {
   convertAiAnalysisToBuilding,
   deduplicateRoomNames,
@@ -186,15 +192,26 @@ test('enrichBuildingRelationships links dimensions, walls, openings, and aligned
   assert.equal(bldg.floors[1].staircases[0].alignedStairId, 'gf-stair-main');
 });
 
-test('seed two-floor building passes deterministic architectural validation with zero hard errors', () => {
+test('seed two-floor building passes deterministic architectural validation aside from two known legacy First Floor room overlaps', () => {
   const bldg = buildSeedTwoFloorBuilding();
   const report = validateArchitecture(bldg);
+  const errors = report.issues.filter((i) => i.severity === 'error');
+  const nonOverlapErrors = errors.filter((i) => i.code !== 'ROOM_OVERLAP');
   assert.equal(
-    report.errorCount,
+    nonOverlapErrors.length,
     0,
-    `Expected zero validation errors on seed building, got: ${JSON.stringify(report.issues.filter((i) => i.severity === 'error'), null, 2)}`,
+    `Expected zero non-overlap validation errors on seed building, got: ${JSON.stringify(nonOverlapErrors, null, 2)}`,
   );
-  assert.ok(report.isValid);
+  const overlapErrors = errors.filter((i) => i.code === 'ROOM_OVERLAP');
+  assert.equal(overlapErrors.length, 2);
+  assert.deepEqual(
+    overlapErrors.map((i) => i.entityIds),
+    [
+      ['ff-bed3', 'ff-stair-room'],
+      ['ff-lounge', 'ff-bed4'],
+    ],
+  );
+  assert.equal(report.isValid, false);
 });
 
 test('architectural validator catches duplicate walls, bad openings, misaligned staircases, and furniture collisions', () => {
@@ -1764,6 +1781,286 @@ test('Batch 1: sceneVerifier catches overlapping duplicate walls, missing rooms,
   assert.ok(report.issues.some((i) => i.category === 'parity' && i.message.includes('room')));
   assert.ok(report.issues.some((i) => i.category === 'site_clearance'));
   assert.ok(report.issues.some((i) => i.category === 'scale_proportion'));
+});
+
+test('Phase A: structured diagnostics distinguish exact duplicate walls from partial collinear overlaps', () => {
+  const exact = classifyWallOverlap(
+    { x: 0, z: 0 },
+    { x: 4, z: 0 },
+    { x: 4, z: 0 }, // reversed endpoints still exact duplicate
+    { x: 0, z: 0 },
+  );
+  assert.equal(exact.kind, 'exact_duplicate');
+  assert.equal(exact.overlapLength, 4);
+  assert.equal(exact.maxEndpointDelta, 0);
+
+  const partial = classifyWallOverlap(
+    { x: 0, z: 0 },
+    { x: 5, z: 0 },
+    { x: 2, z: 0 },
+    { x: 7, z: 0 },
+  );
+  assert.equal(partial.kind, 'partial_collinear');
+  assert.equal(partial.overlapLength, 3);
+  assert.ok(partial.maxEndpointDelta > 0.09);
+
+  const bldg = buildSeedTwoFloorBuilding();
+  const baseWall = bldg.floors[0].walls[0];
+  bldg.floors[0].walls.push({
+    ...baseWall,
+    id: 'exact-dup-wall',
+    start: { ...baseWall.end },
+    end: { ...baseWall.start },
+  });
+  const baseLen = wallLength(baseWall);
+  const dx = (baseWall.end.x - baseWall.start.x) / baseLen;
+  const dz = (baseWall.end.z - baseWall.start.z) / baseLen;
+  bldg.floors[0].walls.push({
+    ...baseWall,
+    id: 'partial-ov-wall',
+    start: { x: baseWall.start.x + dx * 0.5, z: baseWall.start.z + dz * 0.5 },
+    end: { x: baseWall.end.x + dx * 0.8, z: baseWall.end.z + dz * 0.8 },
+  });
+
+  const beforeWallCount = bldg.floors[0].walls.length;
+  const report = validateArchitecture(bldg);
+  // Validator must not auto-remove or merge duplicate walls
+  assert.equal(bldg.floors[0].walls.length, beforeWallCount);
+
+  const exactIssue = report.issues.find((i) => i.code === 'EXACT_DUPLICATE_WALL');
+  assert.ok(exactIssue, 'Expected EXACT_DUPLICATE_WALL code');
+  assert.equal(exactIssue.floorId, bldg.floors[0].id);
+  assert.deepEqual(exactIssue.entityIds, [baseWall.id, 'exact-dup-wall']);
+  assert.ok((exactIssue.measurements?.overlapMeters ?? 0) >= baseLen - 0.05);
+
+  const partialIssue = report.issues.find((i) => i.code === 'COLLINEAR_WALL_OVERLAP');
+  assert.ok(partialIssue, 'Expected COLLINEAR_WALL_OVERLAP code');
+  assert.equal(partialIssue.floorId, bldg.floors[0].id);
+  assert.ok(partialIssue.entityIds?.includes('partial-ov-wall'));
+  assert.ok((partialIssue.measurements?.overlapMeters ?? 0) >= 0.35);
+});
+
+test('Phase A: room polygon overlap detection handles exact, concave L-shaped, shared-edge, and near-touching boundaries', () => {
+  const rectA = [
+    { x: 0, z: 0 },
+    { x: 4, z: 0 },
+    { x: 4, z: 4 },
+    { x: 0, z: 4 },
+  ];
+  const rectTouching = [
+    { x: 4, z: 0 },
+    { x: 8, z: 0 },
+    { x: 8, z: 4 },
+    { x: 4, z: 4 },
+  ];
+  const rectNearGap1cm = [
+    { x: 4.01, z: 0 },
+    { x: 8, z: 0 },
+    { x: 8, z: 4 },
+    { x: 4.01, z: 4 },
+  ];
+  const rectNearGap5cm = [
+    { x: 4.05, z: 0 },
+    { x: 8, z: 0 },
+    { x: 8, z: 4 },
+    { x: 4.05, z: 4 },
+  ];
+  const rectHairline4cm = [
+    { x: 3.96, z: 0 },
+    { x: 8, z: 0 },
+    { x: 8, z: 4 },
+    { x: 3.96, z: 4 },
+  ];
+  const rectOverlap = [
+    { x: 3, z: 1 },
+    { x: 7, z: 1 },
+    { x: 7, z: 3 },
+    { x: 3, z: 3 },
+  ];
+  // L-shaped room whose upper-right notch (x:3..6, z:0..3) fits rectInNotch cleanly without overlapping
+  const lShape = [
+    { x: 0, z: 0 },
+    { x: 3, z: 0 },
+    { x: 3, z: 3 },
+    { x: 6, z: 3 },
+    { x: 6, z: 6 },
+    { x: 0, z: 6 },
+  ];
+  const rectInNotch = [
+    { x: 3, z: 0 },
+    { x: 6, z: 0 },
+    { x: 6, z: 3 },
+    { x: 3, z: 3 },
+  ];
+  const rectCrossingL = [
+    { x: 2, z: 1 },
+    { x: 5, z: 1 },
+    { x: 5, z: 4 },
+    { x: 2, z: 4 },
+  ];
+
+  assert.equal(computeRoomInteriorOverlapArea(rectA, rectTouching).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea(rectA, rectTouching).areaSqm, 0);
+  assert.equal(computeRoomInteriorOverlapArea(rectA, rectNearGap1cm).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea(rectA, rectNearGap5cm).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea(rectA, rectHairline4cm).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea(lShape, rectInNotch).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea(lShape, rectInNotch).areaSqm, 0);
+
+  const ovRect = computeRoomInteriorOverlapArea(rectA, rectOverlap);
+  assert.equal(ovRect.isMeaningful, true);
+  assert.equal(ovRect.areaSqm, 2);
+
+  // rectCrossingL covers x:2..3, z:1..4 (3 m²) + x:3..5, z:3..4 (2 m²) = 5 m² inside lShape
+  const ovConcave = computeRoomInteriorOverlapArea(lShape, rectCrossingL);
+  assert.equal(ovConcave.isMeaningful, true);
+  assert.equal(ovConcave.areaSqm, 5);
+
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Overlap Test',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Room A', type: 'living', x: 0, z: 0, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Room B', type: 'bedroom', x: 3, z: 1, width: 4, depth: 2, confidence: 0.9, source: 'detected' },
+            { name: 'Room C', type: 'kitchen', x: 0, z: 4, width: 4, depth: 3, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Main', roomName: 'Room A', side: 'west', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-phase-a-ov',
+  );
+  const report = validateArchitecture(bldg);
+  const ovIssues = report.issues.filter((i) => i.code === 'ROOM_OVERLAP');
+  assert.equal(ovIssues.length, 1);
+  assert.deepEqual(ovIssues[0].entityIds, ['floor-0-room-0', 'floor-0-room-1']);
+  assert.equal(ovIssues[0].measurements?.overlapAreaSqm, 2);
+});
+
+test('Phase A: open-plan boundaries and archways keep rooms reachable without inventing fake doors', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Open Plan Test',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 5, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Kitchen', type: 'kitchen', x: 5, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Dining', type: 'dining', x: 0, z: 4, width: 5, depth: 3.5, confidence: 0.95, source: 'detected' },
+            { name: 'Study', type: 'bedroom', x: 5, z: 4, width: 4, depth: 3.5, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Main Entry', roomName: 'Living', side: 'west', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+            { type: 'archway', roomName: 'Living', connectsToRoom: 'Dining', side: 'south', offsetRatio: 0.5, width: 1.8, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-phase-a-open',
+  );
+
+  // Remove the solid interior wall between Living and Kitchen to simulate an open-plan boundary
+  const floor = bldg.floors[0];
+  const living = floor.rooms.find((r) => r.name === 'Living')!;
+  const kitchen = floor.rooms.find((r) => r.name === 'Kitchen')!;
+  const dining = floor.rooms.find((r) => r.name === 'Dining')!;
+  const study = floor.rooms.find((r) => r.name === 'Study')!;
+  const openingCountBefore = floor.openings.length;
+  floor.walls = floor.walls.filter((w) => {
+    const isLivingKitchenWall =
+      Math.abs(w.start.x - 5) < 0.05 &&
+      Math.abs(w.end.x - 5) < 0.05 &&
+      Math.min(w.start.z, w.end.z) >= -0.05 &&
+      Math.max(w.start.z, w.end.z) <= 4.05;
+    return !isLivingKitchenWall;
+  });
+
+  const boundaries = classifySharedRoomBoundaries(floor);
+  const lk = boundaries.find(
+    (b) => (b.roomAId === living.id && b.roomBId === kitchen.id) || (b.roomAId === kitchen.id && b.roomBId === living.id),
+  );
+  const ld = boundaries.find(
+    (b) => (b.roomAId === living.id && b.roomBId === dining.id) || (b.roomAId === dining.id && b.roomBId === living.id),
+  );
+  const ds = boundaries.find(
+    (b) => (b.roomAId === dining.id && b.roomBId === study.id) || (b.roomAId === study.id && b.roomBId === dining.id),
+  );
+  assert.equal(lk?.kind, 'open_boundary');
+  assert.ok((lk?.openGapMeters ?? 0) >= 3.9);
+  assert.equal(ld?.kind, 'archway_passage');
+  assert.equal(ds?.kind, 'solid_wall');
+
+  const snapshotBefore = JSON.stringify(bldg);
+  const report = validateArchitecture(bldg);
+  // No fake doors invented, input building untouched
+  assert.equal(bldg.floors[0].openings.length, openingCountBefore);
+  assert.equal(JSON.stringify(bldg), snapshotBefore);
+
+  assert.ok(report.connectivity?.reachableRoomIds.includes(living.id));
+  assert.ok(report.connectivity?.reachableRoomIds.includes(kitchen.id));
+  assert.ok(report.connectivity?.reachableRoomIds.includes(dining.id));
+  assert.ok(report.connectivity?.unreachableRoomIds.includes(study.id));
+  assert.ok(report.issues.some((i) => i.code === 'ROOM_UNREACHABLE' && i.roomId === study.id));
+});
+
+test('Phase A: validator flags DOOR_BLOCKED_BY_WALL with blocking wall ID and elongated FOOTPRINT_ASPECT_RATIO', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Elongated Test',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Long Hall', type: 'living', x: 0, z: 0, width: 17.5, depth: 5.0, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Front', roomName: 'Long Hall', side: 'north', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-phase-a-ratio',
+  );
+  const door = bldg.floors[0].openings[0];
+  const host = bldg.floors[0].walls.find((w) => w.id === door.wallId)!;
+  bldg.floors[0].walls.push({
+    ...host,
+    id: 'sealing-wall-a',
+    openingIds: [],
+    isExternal: false,
+  });
+
+  const report = validateArchitecture(bldg);
+  const blocked = report.issues.find((i) => i.code === 'DOOR_BLOCKED_BY_WALL');
+  assert.ok(blocked, 'Expected DOOR_BLOCKED_BY_WALL');
+  assert.equal(blocked.floorId, 'floor-0');
+  assert.deepEqual(blocked.entityIds, [door.id, 'sealing-wall-a', host.id]);
+
+  const aspect = report.issues.find((i) => i.code === 'FOOTPRINT_ASPECT_RATIO');
+  assert.ok(aspect, 'Expected FOOTPRINT_ASPECT_RATIO warning');
+  assert.equal(aspect.severity, 'warning');
+  assert.equal(aspect.measurements?.aspectRatio, 3.5);
 });
 
 
