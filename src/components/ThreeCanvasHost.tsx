@@ -10,6 +10,7 @@ import {
   CanonicalBuilding,
   MaterialSpec,
   RendererHardwareProfile,
+  SceneVerificationReport,
 } from '../types/architecture';
 
 export interface ThreeCanvasHostHandle {
@@ -22,6 +23,7 @@ export interface ThreeCanvasHostHandle {
     focalLengthMm: number;
   } | null;
   getHardwareProfile: () => RendererHardwareProfile | null;
+  getSceneVerification: () => SceneVerificationReport | null;
   captureImage: (mimeType?: 'image/png' | 'image/jpeg', quality?: number) => string;
   exportGLB: () => Promise<Blob>;
   exportGLTF: () => Promise<string>;
@@ -35,6 +37,7 @@ interface ThreeCanvasHostProps {
   customMaterials: MaterialSpec[];
   options: ViewportOptions;
   onSelect?: (payload: SelectionPayload | null) => void;
+  onSceneVerified?: (report: SceneVerificationReport) => void;
   className?: string;
 }
 
@@ -43,16 +46,22 @@ interface ThreeCanvasHostProps {
  * React state updates completely decoupled from renderer teardown.
  */
 export const ThreeCanvasHost = forwardRef<ThreeCanvasHostHandle, ThreeCanvasHostProps>(
-  ({ building, customMaterials, options, onSelect, className = '' }, ref) => {
+  ({ building, customMaterials, options, onSelect, onSceneVerified, className = '' }, ref) => {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const viewportRef = useRef<AlteriaViewport | null>(null);
     const onSelectRef = useRef(onSelect);
     onSelectRef.current = onSelect;
+    const onVerifiedRef = useRef(onSceneVerified);
+    onVerifiedRef.current = onSceneVerified;
 
     useEffect(() => {
       const el = mountRef.current;
       if (!el) return;
-      const vp = new AlteriaViewport(el, (payload) => onSelectRef.current?.(payload));
+      const vp = new AlteriaViewport(
+        el,
+        (payload) => onSelectRef.current?.(payload),
+        (report) => onVerifiedRef.current?.(report),
+      );
       viewportRef.current = vp;
       return () => {
         vp.dispose();
@@ -69,6 +78,7 @@ export const ThreeCanvasHost = forwardRef<ThreeCanvasHostHandle, ThreeCanvasHost
       applyCameraPreset: (cam) => viewportRef.current?.applyCameraPreset(cam),
       getCurrentCameraState: () => viewportRef.current?.getCurrentCameraState() ?? null,
       getHardwareProfile: () => viewportRef.current?.getHardwareProfile() ?? null,
+      getSceneVerification: () => viewportRef.current?.getSceneVerification() ?? null,
       captureImage: (mimeType = 'image/png', quality = 0.94) =>
         viewportRef.current?.captureImage(mimeType, quality) ?? '',
       exportGLB: () => {

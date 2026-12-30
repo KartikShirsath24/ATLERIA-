@@ -12,9 +12,11 @@ import {
   MaterialSpec,
   RendererHardwareProfile,
   RenderQualityPreset,
+  SceneVerificationReport,
 } from '../types/architecture';
-import { fovToFocalLengthMm, normalizeQualityTier } from '../utils/sceneRevision';
+import { computeBuildingChecksum, fovToFocalLengthMm, normalizeQualityTier } from '../utils/sceneRevision';
 import { buildCanonicalBuildingScene, BuiltBuildingResult, disposeBuildingGroup } from './buildingBuilder';
+import { verifyBuiltScene } from './sceneVerifier';
 
 export type CameraMode = 'orbit' | 'aerial' | 'first_person' | 'third_person' | 'free';
 
@@ -95,6 +97,10 @@ export class AlteriaViewport {
   private disposed = false;
   private resizeObserver: ResizeObserver;
   private onSelectCallback?: (payload: SelectionPayload | null) => void;
+  private onSceneVerifiedCallback?: (report: SceneVerificationReport) => void;
+  private lastSceneVerification: SceneVerificationReport | null = null;
+  private gltfLoadErrors: string[] = [];
+  private lastVerifiedBuilding: CanonicalBuilding | null = null;
   private keysHeld = new Set<string>();
   private cameraMode: CameraMode = 'orbit';
   private raycaster = new THREE.Raycaster();
@@ -124,9 +130,11 @@ export class AlteriaViewport {
   constructor(
     container: HTMLElement,
     onSelect?: (payload: SelectionPayload | null) => void,
+    onSceneVerified?: (report: SceneVerificationReport) => void,
   ) {
     this.container = container;
     this.onSelectCallback = onSelect;
+    this.onSceneVerifiedCallback = onSceneVerified;
     this.isSoftwareGl = detectSoftwareGl();
     this.isLowPower = detectLowPowerDevice();
 
@@ -188,7 +196,7 @@ export class AlteriaViewport {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minDistance = 1.8;
     this.controls.maxDistance = 68;
-    this.controls.target.set(5.3, 2.9, 5.7);
+    this.controls.target.set(0, 2.2, 0);
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
@@ -216,27 +224,36 @@ export class AlteriaViewport {
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
     this.rimLight = new THREE.DirectionalLight('#9ab8e8', 0.85);
     this.rimLight.position.set(-16, 12, -14);
     this.scene.add(this.rimLight);
 
-    // Subtle architectural floor interior warm lights (max 3 unshadowed)
-    const pt1 = new THREE.PointLight('#ffdba1', 8, 14, 1.8);
-    pt1.position.set(5.0, 2.6, 6.2);
-    const pt2 = new THREE.PointLight('#ffdfaa', 8, 14, 1.8);
-    pt2.position.set(5.2, 5.8, 5.4);
-    const pt3 = new THREE.PointLight('#ffdfa6', 6, 10, 1.8);
-    pt3.position.set(5.2, 2.5, 10.6);
+    // Subtle architectural floor interior warm lights (max 3 unshadowed, repositioned dynamically per building)
+    const pt1 = new THREE.PointLight('#ffdba1', 8, 16, 1.8);
+    pt1.position.set(0, 2.5, 0);
+    const pt2 = new THREE.PointLight('#ffdfaa', 8, 16, 1.8);
+    pt2.position.set(0, 5.5, 0);
+    const pt3 = new THREE.PointLight('#ffdfa6', 6, 12, 1.8);
+    pt3.position.set(0, 2.5, 2);
     this.interiorLights.push(pt1, pt2, pt3);
     this.scene.add(pt1, pt2, pt3);
 
-    this.gridHelper = new THREE.GridHelper(48, 48, '#363c4b', '#1f232c');
-    this.gridHelper.position.set(5.3, -0.24, 5.7);
+    this.gridHelper = new THREE.GridHelper(64, 64, '#5a687d', '#3e4857');
+    this.gridHelper.position.set(0, -0.28, 0);
+    const gridMat = this.gridHelper.material as THREE.LineBasicMaterial | THREE.LineBasicMaterial[];
+    const tuneGridMat = (m: THREE.Material) => {
+      m.transparent = true;
+      m.opacity = 0.22;
+      m.depthWrite = false;
+    };
+    if (Array.isArray(gridMat)) gridMat.forEach(tuneGridMat);
+    else tuneGridMat(gridMat);
     this.scene.add(this.gridHelper);
 
     this.axesHelper = new THREE.AxesHelper(6);
-    this.axesHelper.position.set(-2, -0.22, -2);
+    this.axesHelper.position.set(0, -0.25, 0);
     this.axesHelper.visible = false;
     this.scene.add(this.axesHelper);
 
@@ -437,12 +454,29 @@ export class AlteriaViewport {
   ): void {
     const az = THREE.MathUtils.degToRad(sunAzimuthDeg);
     const el = THREE.MathUtils.degToRad(Math.max(6, Math.min(85, sunElevationDeg)));
-    const dist = 30;
+    const center = this.buildingResult?.center ?? new THREE.Vector3(0, 2.2, 0);
+    const size = this.buildingResult?.size ?? new THREE.Vector3(12, 6, 12);
+    const radius = Math.max(12, Math.hypot(size.x, size.y, size.z) * 0.72);
+    const dist = Math.max(26, radius * 2.1);
+
+    this.keyLight.target.position.copy(center);
+    this.keyLight.target.updateMatrixWorld();
     this.keyLight.position.set(
-      5.3 + Math.cos(el) * Math.sin(az) * dist,
-      Math.sin(el) * dist,
-      5.7 + Math.cos(el) * Math.cos(az) * dist,
+      center.x + Math.cos(el) * Math.sin(az) * dist,
+      center.y + Math.sin(el) * dist,
+      center.z + Math.cos(el) * Math.cos(az) * dist,
     );
+    const halfFrustum = Math.max(14, radius * 1.15);
+    const sc = this.keyLight.shadow.camera;
+    if (Math.abs(sc.right - halfFrustum) > 0.5) {
+      sc.left = -halfFrustum;
+      sc.right = halfFrustum;
+      sc.top = halfFrustum;
+      sc.bottom = -halfFrustum;
+      sc.near = Math.max(1, dist - halfFrustum * 2.2);
+      sc.far = dist + halfFrustum * 2.6;
+      sc.updateProjectionMatrix();
+    }
 
     const sunKey = `${sunAzimuthDeg.toFixed(1)}|${sunElevationDeg.toFixed(1)}|${quality}`;
     if (sunKey !== this.lastSunKey) {
@@ -452,23 +486,26 @@ export class AlteriaViewport {
 
     const moodConfig: Record<
       LightingMood,
-      { bg: string; sun: string; sky: string; ground: string; keyMult: number; intMult: number }
+      { bg: string; fogNear: number; fogFar: number; sun: string; sky: string; ground: string; keyMult: number; ambMult: number; rimMult: number; intMult: number }
     > = {
-      daylight: { bg: '#2c3d54', sun: '#fff6e8', sky: '#d4e4f7', ground: '#4a4339', keyMult: 1.12, intMult: 0.35 },
-      golden_hour: { bg: '#1e222e', sun: '#ffd399', sky: '#a9c1e6', ground: '#473629', keyMult: 1.05, intMult: 0.95 },
-      twilight: { bg: '#121622', sun: '#e09b6c', sky: '#586e9e', ground: '#2a2623', keyMult: 0.55, intMult: 1.85 },
-      night: { bg: '#090c12', sun: '#7893bf', sky: '#1e2b45', ground: '#151412', keyMult: 0.3, intMult: 2.6 },
-      studio: { bg: '#14171d', sun: '#ffffff', sky: '#dde4ed', ground: '#30343d', keyMult: 0.9, intMult: 0.7 },
+      daylight: { bg: '#6d8eb2', fogNear: 52, fogFar: 165, sun: '#fff4de', sky: '#dce9f9', ground: '#595043', keyMult: 1.32, ambMult: 0.92, rimMult: 0.72, intMult: 0.35 },
+      golden_hour: { bg: '#42536b', fogNear: 48, fogFar: 150, sun: '#ffd08f', sky: '#b5cae8', ground: '#523e2e', keyMult: 1.35, ambMult: 0.88, rimMult: 0.65, intMult: 0.95 },
+      twilight: { bg: '#161c2c', sun: '#e09b6c', fogNear: 42, fogFar: 120, sky: '#6076a8', ground: '#2d2824', keyMult: 0.62, ambMult: 0.95, rimMult: 0.55, intMult: 1.85 },
+      night: { bg: '#090d14', fogNear: 38, fogFar: 105, sun: '#7893bf', sky: '#1e2b45', ground: '#151412', keyMult: 0.34, ambMult: 0.9, rimMult: 0.4, intMult: 2.6 },
+      studio: { bg: '#252c38', fogNear: 50, fogFar: 150, sun: '#ffffff', sky: '#e0e7f0', ground: '#373c47', keyMult: 1.08, ambMult: 0.96, rimMult: 0.82, intMult: 0.68 },
     };
 
     const cfg = moodConfig[mood];
     this.bgColor.set(cfg.bg);
     this.fogObj.color.set(cfg.bg);
+    this.fogObj.near = cfg.fogNear;
+    this.fogObj.far = cfg.fogFar;
     this.keyLight.color.set(cfg.sun);
     this.keyLight.intensity = sunIntensity * cfg.keyMult;
     this.hemiLight.color.set(cfg.sky);
     this.hemiLight.groundColor.set(cfg.ground);
-    this.hemiLight.intensity = ambientIntensity * 1.15;
+    this.hemiLight.intensity = ambientIntensity * cfg.ambMult;
+    this.rimLight.intensity = 0.85 * cfg.rimMult;
     const cutFactor = this.renderer.clippingPlanes.length > 0 ? 0.45 : 1.0;
     this.interiorLights.forEach((l, i) => {
       const base = i === 2 ? 6 : 8;
@@ -526,24 +563,31 @@ export class AlteriaViewport {
     customMaterials: MaterialSpec[],
     options: ViewportOptions,
   ): void {
-    // Only rebuild Three.js meshes when structural geometry, materials, or overlays actually change
-    const geoKey = JSON.stringify({
-      id: building.id,
-      revisionId: building.revisionId ?? '',
-      floors: building.floors,
-      exterior: building.exterior,
-      mats: customMaterials.map((m) => [m.id, m.baseColor, m.secondaryColor, m.roughness, m.metalness, m.bumpScale, m.textureScale, m.opacity]),
-      showCeilings: options.showCeilings && !options.cutaway,
-      showFurniture: options.showFurniture,
-      showLabels: options.showLabels,
-      showDimensions: options.showDimensions,
-      selectedId: options.selectedId ?? null,
-    });
+    // Lightweight checksum geoKey avoids expensive full JSON.stringify(building.floors)
+    const checksum = computeBuildingChecksum(building);
+    const matsSig = customMaterials
+      .map((m) => `${m.id}:${m.baseColor}:${m.roughness}:${m.metalness}:${m.opacity}`)
+      .join('|');
+    const ext = building.exterior;
+    const extSig = `${ext.style}|${ext.facadeMaterialId}|${ext.accentCladdingMaterialId}|${ext.plinthMaterialId}|${ext.roofStyle}|${ext.windowStyle}|${ext.railingStyle}|${ext.showLandscaping}|${ext.treeDensity}|${ext.showBoundaryWall}|${ext.showDriveway}|${ext.showOutdoorLighting}|${ext.showLouvers}`;
+    const geoKey = [
+      building.id,
+      building.revisionId ?? '',
+      checksum,
+      extSig,
+      matsSig,
+      options.showCeilings && !options.cutaway ? 1 : 0,
+      options.showFurniture ? 1 : 0,
+      options.showLabels ? 1 : 0,
+      options.showDimensions ? 1 : 0,
+      options.selectedId ?? '',
+    ].join('#');
 
     const buildingChanged = building.id !== this.lastBuildingId;
 
     if (geoKey !== this.lastGeometryKey || !this.buildingResult || buildingChanged) {
       this.lastGeometryKey = geoKey;
+      this.gltfLoadErrors = [];
       if (this.buildingResult) {
         this.scene.remove(this.buildingResult.root);
         disposeBuildingGroup(this.buildingResult.root);
@@ -565,6 +609,19 @@ export class AlteriaViewport {
           this.renderer.shadowMap.needsUpdate = true;
           this.requestRender();
         },
+        onAssetError: (url) => {
+          if (!this.gltfLoadErrors.includes(url)) {
+            this.gltfLoadErrors.push(url);
+            if (this.buildingResult && this.lastVerifiedBuilding) {
+              this.lastSceneVerification = verifyBuiltScene(
+                this.lastVerifiedBuilding,
+                this.buildingResult,
+                this.gltfLoadErrors,
+              );
+              this.onSceneVerifiedCallback?.(this.lastSceneVerification);
+            }
+          }
+        },
       });
 
       built.root.userData = {
@@ -575,8 +632,57 @@ export class AlteriaViewport {
         schemaVersion: '2.0',
       };
       this.buildingResult = built;
+      this.lastVerifiedBuilding = building;
       this.scene.add(built.root);
-      this.gridHelper.position.set(built.center.x, -0.24, built.center.z);
+      this.gridHelper.position.set(built.center.x, -0.28, built.center.z);
+      this.axesHelper.position.set(
+        built.center.x - built.size.x * 0.55,
+        -0.25,
+        built.center.z - built.size.z * 0.55,
+      );
+
+      // Anchor interior point lights dynamically inside largest rooms on ground & upper floors
+      const roomCenter = (r: CanonicalBuilding['floors'][number]['rooms'][number]): { x: number; z: number } => {
+        const xs = r.boundary.map((p) => p.x);
+        const zs = r.boundary.map((p) => p.z);
+        return {
+          x: (Math.min(...xs) + Math.max(...xs)) * 0.5,
+          z: (Math.min(...zs) + Math.max(...zs)) * 0.5,
+        };
+      };
+      const gf = building.floors[0];
+      const uf = building.floors[1];
+      if (gf && this.interiorLights[0]) {
+        const mainRoom = [...gf.rooms].sort((a, b) => b.area - a.area)[0];
+        const pt = mainRoom ? roomCenter(mainRoom) : { x: built.center.x, z: built.center.z };
+        this.interiorLights[0].position.set(pt.x, gf.elevation + Math.min(2.6, gf.height * 0.8), pt.z);
+        this.interiorLights[0].distance = Math.max(14, Math.max(built.size.x, built.size.z) * 1.15);
+      }
+      if (this.interiorLights[1]) {
+        if (uf && uf.rooms.length > 0) {
+          const upperMain = [...uf.rooms].sort((a, b) => b.area - a.area)[0];
+          const pt = roomCenter(upperMain);
+          this.interiorLights[1].position.set(pt.x, uf.elevation + Math.min(2.6, uf.height * 0.8), pt.z);
+          this.interiorLights[1].visible = true;
+        } else if (gf) {
+          const secondRoom = [...gf.rooms].sort((a, b) => b.area - a.area)[1];
+          const pt = secondRoom ? roomCenter(secondRoom) : { x: built.center.x + 2, z: built.center.z };
+          this.interiorLights[1].position.set(pt.x, gf.elevation + Math.min(2.5, gf.height * 0.78), pt.z);
+          this.interiorLights[1].visible = Boolean(secondRoom);
+        }
+      }
+      if (this.interiorLights[2]) {
+        this.interiorLights[2].position.set(built.center.x, 2.4, built.center.z + built.size.z * 0.48);
+      }
+
+      // Run lightweight post-build geometry verification once per rebuild
+      this.lastSceneVerification = verifyBuiltScene(
+        building,
+        built,
+        this.gltfLoadErrors,
+      );
+      this.onSceneVerifiedCallback?.(this.lastSceneVerification);
+
       this.renderer.shadowMap.needsUpdate = true;
 
       if (buildingChanged) {
@@ -627,11 +733,27 @@ export class AlteriaViewport {
         this.renderer.clippingPlanes = options.cutaway ? [this.cutPlane] : [];
         needsShadowRefresh = true;
       }
+      // Hide outdoor trees while cutaway is active so clipping plane never slices hollow canopies
+      result.root.traverse((obj) => {
+        if (obj.userData?.kind === 'tree') {
+          const nextTreeVis = !options.cutaway;
+          if (obj.visible !== nextTreeVis) {
+            obj.visible = nextTreeVis;
+            needsShadowRefresh = true;
+          }
+        }
+      });
+      const visibleFloors = options.visibleFloorIds
+        ? building.floors.filter((f) => options.visibleFloorIds!.includes(f.id))
+        : building.floors;
+      const topVisibleFloor = visibleFloors.reduce(
+        (acc, f) => (!acc || f.elevation > acc.elevation ? f : acc),
+        null as CanonicalBuilding['floors'][number] | null,
+      );
       const cutY =
-        options.visibleFloorIds && options.visibleFloorIds.length === 1
-          ? (building.floors.find((f) => f.id === options.visibleFloorIds![0])?.elevation ?? 0) +
-            (options.focusRoomBounds ? 1.85 : 1.65)
-          : 2.15;
+        (topVisibleFloor?.elevation ?? 0) +
+        (options.focusRoomBounds ? 1.85 : 1.65) +
+        Math.max(0, (visibleFloors.length - 1)) * options.explodedAmount * 2.8;
       if (Math.abs(this.cutPlane.constant - cutY) > 1e-4) {
         this.cutPlane.constant = cutY;
         if (options.cutaway) needsShadowRefresh = true;
@@ -675,21 +797,53 @@ export class AlteriaViewport {
     this.requestRender();
   }
 
+  private computeFitDistance(
+    dir: THREE.Vector3,
+    halfX: number,
+    halfY: number,
+    halfZ: number,
+    margin = 1.18,
+  ): number {
+    const viewDir = dir.clone().normalize();
+    const worldUp = Math.abs(viewDir.y) > 0.96 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
+    const right = new THREE.Vector3().crossVectors(worldUp, viewDir).normalize();
+    const camUp = new THREE.Vector3().crossVectors(viewDir, right).normalize();
+
+    const projW = Math.abs(right.x) * halfX + Math.abs(right.y) * halfY + Math.abs(right.z) * halfZ;
+    const projH = Math.abs(camUp.x) * halfX + Math.abs(camUp.y) * halfY + Math.abs(camUp.z) * halfZ;
+    const projD = Math.abs(viewDir.x) * halfX + Math.abs(viewDir.y) * halfY + Math.abs(viewDir.z) * halfZ;
+
+    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const tanHalfV = Math.max(0.1, Math.tan(vFov * 0.5));
+    const aspect = Math.max(0.5, this.camera.aspect || 16 / 9);
+    const tanHalfH = tanHalfV * aspect;
+
+    return Math.max(projH / tanHalfV, projW / tanHalfH) * margin + projD;
+  }
+
   public setCameraPreset(preset: CameraMode | 'hero' | 'rear' | 'top' | 'side'): void {
-    const c = this.buildingResult?.center ?? new THREE.Vector3(5.3, 2.7, 5.7);
-    const span = Math.max(8, this.buildingResult?.size.x ?? 11, this.buildingResult?.size.z ?? 12);
+    const c = this.buildingResult?.center ?? new THREE.Vector3(0, 2.2, 0);
+    const sx = this.buildingResult?.size.x ?? 11;
+    const sy = this.buildingResult?.size.y ?? 6;
+    const sz = this.buildingResult?.size.z ?? 12;
+    // Include roof parapet/overhang margin so top corners never clip on wide or tall plans
+    const halfX = sx * 0.5 + 1.1;
+    const halfY = sy * 0.5 + 0.95;
+    const halfZ = sz * 0.5 + 1.1;
+    const target = new THREE.Vector3(c.x, c.y, c.z);
+
     if (preset === 'orbit' || preset === 'hero') {
       this.cameraMode = 'orbit';
-      this.setCameraTarget(
-        new THREE.Vector3(c.x + span * 1.15, c.y + span * 0.72, c.z + span * 1.5),
-        new THREE.Vector3(c.x, c.y * 0.9, c.z),
-      );
+      const dir = new THREE.Vector3(0.68, 0.44, 0.88).normalize();
+      const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.18);
+      this.controls.maxDistance = Math.max(68, dist * 2.4);
+      this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     } else if (preset === 'aerial' || preset === 'top') {
       this.cameraMode = 'aerial';
-      this.setCameraTarget(
-        new THREE.Vector3(c.x + 1.2, span * 2.15, c.z + 4.2),
-        new THREE.Vector3(c.x, 0.8, c.z),
-      );
+      const dir = new THREE.Vector3(0.06, 0.985, 0.16).normalize();
+      const dist = this.computeFitDistance(dir, halfX + 0.6, halfY, halfZ + 0.6, 1.16);
+      this.controls.maxDistance = Math.max(68, dist * 2.4);
+      this.setCameraTarget(new THREE.Vector3(c.x, 0.6, c.z).addScaledVector(dir, dist), new THREE.Vector3(c.x, 0.6, c.z));
     } else if (preset === 'first_person') {
       this.cameraMode = 'first_person';
       this.setCameraTarget(
@@ -698,26 +852,24 @@ export class AlteriaViewport {
       );
     } else if (preset === 'third_person') {
       this.cameraMode = 'third_person';
-      this.setCameraTarget(
-        new THREE.Vector3(c.x - span * 0.95, c.y + 3.2, c.z + span * 1.15),
-        new THREE.Vector3(c.x, 1.5, c.z),
-      );
+      const dir = new THREE.Vector3(-0.62, 0.34, 0.78).normalize();
+      const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.12);
+      this.setCameraTarget(target.clone().addScaledVector(dir, dist), new THREE.Vector3(c.x, 1.5, c.z));
     } else if (preset === 'free') {
       this.cameraMode = 'free';
-      this.setCameraTarget(
-        new THREE.Vector3(c.x + span * 0.9, c.y + 5.0, c.z + span * 1.1),
-        new THREE.Vector3(c.x, c.y, c.z),
-      );
+      const dir = new THREE.Vector3(0.58, 0.42, 0.72).normalize();
+      const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.15);
+      this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     } else if (preset === 'rear') {
-      this.setCameraTarget(
-        new THREE.Vector3(c.x - span * 1.1, c.y + span * 0.65, c.z - span * 1.45),
-        new THREE.Vector3(c.x, c.y * 0.9, c.z),
-      );
+      const dir = new THREE.Vector3(-0.66, 0.42, -0.88).normalize();
+      const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.18);
+      this.controls.maxDistance = Math.max(68, dist * 2.4);
+      this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     } else if (preset === 'side') {
-      this.setCameraTarget(
-        new THREE.Vector3(c.x + span * 1.8, c.y + span * 0.45, c.z),
-        new THREE.Vector3(c.x, c.y * 0.9, c.z),
-      );
+      const dir = new THREE.Vector3(0.95, 0.28, 0.08).normalize();
+      const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.2);
+      this.controls.maxDistance = Math.max(68, dist * 2.4);
+      this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     }
   }
 
@@ -751,6 +903,10 @@ export class AlteriaViewport {
       activeTier: this.lastQuality || 'high',
       environmentSource: this.environmentSource,
     };
+  }
+
+  public getSceneVerification(): SceneVerificationReport | null {
+    return this.lastSceneVerification;
   }
 
   private setCameraTarget(pos: THREE.Vector3, target: THREE.Vector3, fov?: number): void {

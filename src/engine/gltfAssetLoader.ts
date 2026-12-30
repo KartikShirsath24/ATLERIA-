@@ -12,6 +12,7 @@ const loader = new GLTFLoader();
 export function loadAndNormalizeGltf(
   url: string,
   targetDims: { width: number; depth: number; height: number },
+  onError?: (url: string, err: unknown) => void,
 ): Promise<THREE.Group | null> {
   const buildFittedClone = (proto: THREE.Group): THREE.Group => {
     const clone = proto.clone(true);
@@ -69,8 +70,10 @@ export function loadAndNormalizeGltf(
           resolve(gltf.scene);
         },
         undefined,
-        () => {
+        (err) => {
           pendingLoads.delete(url);
+          console.warn(`[ALTERIA GLTF] Failed to load "${url}":`, err);
+          onError?.(url, err);
           resolve(null);
         },
       );

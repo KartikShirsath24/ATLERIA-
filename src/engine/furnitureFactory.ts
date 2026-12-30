@@ -106,6 +106,7 @@ export function buildFurnitureGroup(
   maxAnisotropy: number,
   isSoftwareGl: boolean,
   onAsyncAssetReady?: () => void,
+  onAssetError?: (url: string, err: unknown) => void,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = item.id;
@@ -727,7 +728,7 @@ export function buildFurnitureGroup(
 
   // If user attached a custom GLB/GLTF model URL, load & swap cleanly when ready
   if (item.customGlbUrl) {
-    loadAndNormalizeGltf(item.customGlbUrl, item.dimensions).then((gltfNode) => {
+    loadAndNormalizeGltf(item.customGlbUrl, item.dimensions, onAssetError).then((gltfNode) => {
       if (!gltfNode || !group.parent) return;
       group.remove(bodyHolder);
       bodyHolder.traverse((o) => {
@@ -770,37 +771,77 @@ export function buildArchitecturalTree(
   );
   const f1 = getSharedMaterial(
     'tree-f1',
-    () => new THREE.MeshStandardMaterial({ color: '#334e2f', roughness: 0.85, metalness: 0 }),
+    () => new THREE.MeshStandardMaterial({ color: '#2f4d2c', roughness: 0.88, metalness: 0 }),
   );
   const f2 = getSharedMaterial(
     'tree-f2',
-    () => new THREE.MeshStandardMaterial({ color: '#426139', roughness: 0.82, metalness: 0 }),
+    () => new THREE.MeshStandardMaterial({ color: '#43693a', roughness: 0.84, metalness: 0 }),
   );
   const f3 = getSharedMaterial(
     'tree-f3',
-    () => new THREE.MeshStandardMaterial({ color: '#517343', roughness: 0.8, metalness: 0 }),
+    () => new THREE.MeshStandardMaterial({ color: '#5c8246', roughness: 0.8, metalness: 0 }),
   );
 
-  const trunkH = height * 0.48;
+  // Subtle seeded yaw rotation so neighboring trees read as organic variety
+  tree.rotation.y = (seed * 1.618) % (Math.PI * 2);
+
+  // Root flare collar grounding trunk into lawn
+  const flareH = Math.max(0.14, height * 0.06);
+  const flare = new THREE.Mesh(
+    new THREE.CylinderGeometry(height * 0.044, height * 0.072, flareH, 7),
+    barkMat,
+  );
+  flare.position.y = flareH * 0.5;
+  flare.receiveShadow = true;
+  tree.add(flare);
+
+  // Tapered main trunk
+  const trunkH = height * 0.52;
   const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(height * 0.025, height * 0.044, trunkH, 8),
+    new THREE.CylinderGeometry(height * 0.02, height * 0.046, trunkH, 7),
     barkMat,
   );
   trunk.position.y = trunkH * 0.5;
   trunk.castShadow = true;
+  trunk.receiveShadow = true;
   tree.add(trunk);
 
-  const offsets = [
-    { x: 0, y: height * 0.68, z: 0, r: height * 0.28, m: f1 },
-    { x: (seed % 3 - 1) * 0.35, y: height * 0.62, z: 0.28, r: height * 0.22, m: f2 },
-    { x: -0.28, y: height * 0.74, z: -0.2, r: height * 0.21, m: f3 },
-    { x: 0.25, y: height * 0.82, z: -0.08, r: height * 0.17, m: f2 },
+  // Secondary scaffold branches rising into canopy tiers
+  const branches = [
+    { az: 0.4, tilt: 0.62, len: height * 0.24, y: height * 0.4 },
+    { az: 2.55, tilt: 0.58, len: height * 0.22, y: height * 0.43 },
+    { az: 4.65, tilt: 0.54, len: height * 0.2, y: height * 0.46 },
   ];
-  offsets.forEach((o, i) => {
-    const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(o.r, 1), o.m);
-    crown.position.set(o.x, o.y, o.z);
-    crown.scale.set(1.08, 0.86, 1.0);
-    crown.castShadow = i === 0;
+  branches.forEach((b) => {
+    const br = new THREE.Mesh(
+      new THREE.CylinderGeometry(height * 0.011, height * 0.02, b.len, 6),
+      barkMat,
+    );
+    br.position.set(
+      Math.cos(b.az) * b.len * 0.34,
+      b.y + Math.cos(b.tilt) * b.len * 0.32,
+      Math.sin(b.az) * b.len * 0.34,
+    );
+    br.rotation.z = -Math.cos(b.az) * b.tilt;
+    br.rotation.x = Math.sin(b.az) * b.tilt;
+    tree.add(br);
+  });
+
+  // Layered asymmetric foliage clusters strictly bounded inside maxR = height * 0.25
+  const maxR = height * 0.25;
+  const clusters = [
+    { x: 0.0, y: height * 0.67, z: 0.0, r: maxR * 0.62, sx: 1.12, sy: 0.72, sz: 1.04, ry: 0.2, m: f1, cast: true },
+    { x: maxR * 0.34, y: height * 0.58, z: maxR * 0.22, r: maxR * 0.48, sx: 1.14, sy: 0.68, sz: 1.0, ry: 1.1, m: f2, cast: true },
+    { x: -maxR * 0.36, y: height * 0.63, z: maxR * 0.14, r: maxR * 0.46, sx: 1.08, sy: 0.7, sz: 1.08, ry: 2.3, m: f2, cast: false },
+    { x: -maxR * 0.16, y: height * 0.72, z: -maxR * 0.34, r: maxR * 0.44, sx: 1.1, sy: 0.74, sz: 1.02, ry: 0.8, m: f1, cast: false },
+    { x: maxR * 0.12, y: height * 0.84, z: -maxR * 0.06, r: maxR * 0.42, sx: 1.16, sy: 0.64, sz: 1.06, ry: 1.9, m: f3, cast: false },
+  ];
+  clusters.forEach((c) => {
+    const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(c.r, 1), c.m);
+    crown.position.set(c.x, c.y, c.z);
+    crown.scale.set(c.sx, c.sy, c.sz);
+    crown.rotation.y = c.ry;
+    crown.castShadow = c.cast;
     crown.receiveShadow = true;
     tree.add(crown);
   });

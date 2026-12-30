@@ -10,35 +10,177 @@ import {
   Wall,
 } from '../types/architecture';
 import {
+  BODY_WIDTH,
+  MAIN_PATH_WIDTH,
+  SECONDARY_PATH_WIDTH,
+  analyzeRoomCirculation,
+  furnitureToOBB,
+  isSolidFurniture,
+} from './circulationGrid';
+import {
   collinearOverlapLength,
   computePolygonArea,
   computeRoomBounds,
   computeRoomOverlapAreaApprox,
   distance2D,
+  getOpeningWorldSegment,
+  getOrientedDoorSwingOBB,
+  getOrientedDoorwayStripOBB,
   isPointInPolygon,
+  obbGapDistance,
+  obbInsidePolygon,
+  obbIntersectionArea,
+  obbOverlapSAT,
   pointToSegmentDistance,
   segmentsProperlyIntersect,
   wallLength,
 } from './geometryMath';
 
-function wallTouchesRoomBoundary(wall: Wall, room: Room, tol = 0.14): boolean {
+function isOpeningOnExteriorPerimeter(wall: Wall, op: { offsetAlongWall: number; width: number }, floor: Floor): boolean {
+  const seg = getOpeningWorldSegment(wall, {
+    id: 'tmp',
+    floorId: floor.id,
+    wallId: wall.id,
+    type: 'door',
+    offsetAlongWall: op.offsetAlongWall,
+    width: op.width,
+    height: 2.1,
+    sillHeight: 0,
+    direction: 'inward_right',
+    confidence: 1,
+    source: 'confirmed',
+  });
+  if (!seg) return wall.isExternal;
+  const probeDist = Math.max(0.28, wall.thickness + 0.14);
+  const sideA = { x: seg.center.x + seg.nx * probeDist, z: seg.center.z + seg.nz * probeDist };
+  const sideB = { x: seg.center.x - seg.nx * probeDist, z: seg.center.z - seg.nz * probeDist };
+  const inA = floor.rooms.some((r) => isPointInPolygon(sideA, r.boundary));
+  const inB = floor.rooms.some((r) => isPointInPolygon(sideB, r.boundary));
+  // Exterior perimeter means exactly one side is inside a room polygon
+  if (inA && inB) return false;
+  if (!inA && !inB) return wall.isExternal;
+  return true;
+}
+
+const PAIRED_FURNITURE_CATEGORIES = new Set([
+  'coffee_table|sofa',
+  'nightstand|bed',
+  'floor_lamp|nightstand',
+  'floor_lamp|study_desk',
+  'study_desk|armchair',
+  'study_desk|dining_chair',
+  'coffee_table|armchair',
+  'kitchen_counter|stove',
+  'kitchen_counter|sink_unit',
+  'kitchen_counter|refrigerator',
+  'refrigerator|stove',
+  'dining_table|dining_chair',
+  'dining_table|armchair',
+]);
+
+function areFurniturePaired(aCat: string, bCat: string): boolean {
+  return (
+    PAIRED_FURNITURE_CATEGORIES.has(`${aCat}|${bCat}`) ||
+    PAIRED_FURNITURE_CATEGORIES.has(`${bCat}|${aCat}`)
+  );
+}
+
+const COMPACT_SERVICE_ROOMS = new Set<Room['type']>([
+  'bathroom',
+  'toilet',
+  'kitchen',
+  'utility',
+  'balcony',
+  'verandah',
+  'parking',
+  'staircase',
+]);
+
+function maxWallRoomOverlap(wall: Wall, room: Room, tol = 0.14): number {
   const b = room.boundary;
-  if (b.length < 3) return false;
-  const mid = {
-    x: (wall.start.x + wall.end.x) * 0.5,
-    z: (wall.start.z + wall.end.z) * 0.5,
-  };
+  if (b.length < 3) return 0;
+  let best = 0;
   for (let i = 0; i < b.length; i++) {
     const e1 = b[i];
     const e2 = b[(i + 1) % b.length];
     const overlap = collinearOverlapLength(wall.start, wall.end, e1, e2, tol);
-    if (overlap >= 0.25) return true;
+    if (overlap > best) best = overlap;
   }
-  // Fallback check for short internal partition nibs touching polygon edges
-  return (
-    pointToSegmentDistance(wall.start, b[0], b[1]) <= tol &&
-    isPointInPolygon(mid, b)
-  );
+  return best;
+}
+
+function findSharedWallsForRoom(
+  room: Room,
+  floor: Floor,
+  preferredTargetIds?: Set<string>,
+): Array<{ wall: Wall; length: number; neighbor: Room; hasOpening: boolean; openingSource?: Floor['openings'][number]['source'] }> {
+  const results: Array<{
+    wall: Wall;
+    length: number;
+    neighbor: Room;
+    hasOpening: boolean;
+    openingSource?: Floor['openings'][number]['source'];
+    midpointConnectsPair: boolean;
+    exactFitRatio: number;
+    sharedOverlap: number;
+  }> = [];
+  for (const wall of floor.walls) {
+    const overlapRoom = maxWallRoomOverlap(wall, room);
+    if (overlapRoom < 0.25) continue;
+    const len = wallLength(wall);
+    if (len < 0.72) continue;
+    const dx = wall.end.x - wall.start.x;
+    const dz = wall.end.z - wall.start.z;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const mid: Point2D = {
+      x: (wall.start.x + wall.end.x) * 0.5,
+      z: (wall.start.z + wall.end.z) * 0.5,
+    };
+    const sideA: Point2D = { x: mid.x + nx * 0.22, z: mid.z + nz * 0.22 };
+    const sideB: Point2D = { x: mid.x - nx * 0.22, z: mid.z - nz * 0.22 };
+    for (const other of floor.rooms) {
+      if (other.id === room.id) continue;
+      const overlapOther = maxWallRoomOverlap(wall, other);
+      if (overlapOther < 0.25) continue;
+      const sharedOverlap = Math.min(overlapRoom, overlapOther);
+      const exactFitRatio = len > 0 ? sharedOverlap / len : 0;
+      const midpointConnectsPair =
+        (isPointInPolygon(sideA, room.boundary) && isPointInPolygon(sideB, other.boundary)) ||
+        (isPointInPolygon(sideB, room.boundary) && isPointInPolygon(sideA, other.boundary));
+      const existingOp = floor.openings.find(
+        (o) =>
+          o.wallId === wall.id &&
+          (o.type === 'door' || o.type === 'sliding_door' || o.type === 'archway' || o.type === 'gate'),
+      );
+      results.push({
+        wall,
+        length: Number(len.toFixed(2)),
+        neighbor: other,
+        hasOpening: Boolean(existingOp),
+        openingSource: existingOp?.source,
+        midpointConnectsPair,
+        exactFitRatio,
+        sharedOverlap,
+      });
+    }
+  }
+  return results.sort((a, b) => {
+    const aPref = preferredTargetIds?.has(a.neighbor.id) ? 1 : 0;
+    const bPref = preferredTargetIds?.has(b.neighbor.id) ? 1 : 0;
+    if (aPref !== bPref) return bPref - aPref;
+    if (a.midpointConnectsPair !== b.midpointConnectsPair) {
+      return a.midpointConnectsPair ? -1 : 1;
+    }
+    if (Math.abs(a.exactFitRatio - b.exactFitRatio) > 0.05) {
+      return b.exactFitRatio - a.exactFitRatio;
+    }
+    return b.sharedOverlap - a.sharedOverlap;
+  });
+}
+
+function wallTouchesRoomBoundary(wall: Wall, room: Room, tol = 0.14): boolean {
+  return maxWallRoomOverlap(wall, room, tol) >= 0.25;
 }
 
 /**
@@ -107,23 +249,81 @@ export function enrichBuildingRelationships(building: CanonicalBuilding): Canoni
           const hasPassage = otherOps.some((oid) => {
             if (!myOpenings.has(oid)) return false;
             const op = floor.openings.find((o) => o.id === oid);
-            return op && (op.type === 'door' || op.type === 'sliding_door' || op.type === 'archway');
+            return op && (op.type === 'door' || op.type === 'sliding_door' || op.type === 'archway' || op.type === 'gate');
           });
           if (hasPassage) {
             connected.add(other.id);
           }
-        } else {
-          // Check directly abutting edges (open-plan boundary without dividing wall)
-          for (let i = 0; i < room.boundary.length; i++) {
-            const a1 = room.boundary[i];
-            const a2 = room.boundary[(i + 1) % room.boundary.length];
-            for (let j = 0; j < other.boundary.length; j++) {
-              const b1 = other.boundary[j];
-              const b2 = other.boundary[(j + 1) % other.boundary.length];
-              if (collinearOverlapLength(a1, a2, b1, b2, 0.1) >= 0.75) {
-                connected.add(other.id);
-                break;
-              }
+        }
+        // Check directly abutting edges (open-plan boundary or partial wing wall leaving >= 0.75m open gap)
+        if (!connected.has(other.id)) {
+          let foundOpenEdge = false;
+        for (let i = 0; i < room.boundary.length && !foundOpenEdge; i++) {
+          const a1 = room.boundary[i];
+          const a2 = room.boundary[(i + 1) % room.boundary.length];
+          for (let j = 0; j < other.boundary.length; j++) {
+            const b1 = other.boundary[j];
+            const b2 = other.boundary[(j + 1) % other.boundary.length];
+            const overlap = collinearOverlapLength(a1, a2, b1, b2, 0.12);
+            if (overlap < 0.75) continue;
+
+            // Compute exact shared interval [sh0, sh1] along edge a1 -> a2
+            const dx = a2.x - a1.x;
+            const dz = a2.z - a1.z;
+            const edgeLen = Math.hypot(dx, dz);
+            if (edgeLen < 0.75) continue;
+            const ux = dx / edgeLen;
+            const uz = dz / edgeLen;
+            const tb1 = (b1.x - a1.x) * ux + (b1.z - a1.z) * uz;
+            const tb2 = (b2.x - a1.x) * ux + (b2.z - a1.z) * uz;
+            const sh0 = Math.max(0, Math.min(tb1, tb2));
+            const sh1 = Math.min(edgeLen, Math.max(tb1, tb2));
+            if (sh1 - sh0 < 0.75) continue;
+
+            // Collect collinear wall intervals covering [sh0, sh1]
+            const covered: Array<[number, number]> = [];
+            for (const w of updatedWalls) {
+              const wdx = w.end.x - w.start.x;
+              const wdz = w.end.z - w.start.z;
+              const wLen = Math.hypot(wdx, wdz);
+              if (wLen < 0.05) continue;
+              const dot = Math.abs((wdx / wLen) * ux + (wdz / wLen) * uz);
+              if (dot < 0.96) continue;
+              const perp = Math.abs((w.start.x - a1.x) * -uz + (w.start.z - a1.z) * ux);
+              if (perp > 0.14) continue;
+              const tw1 = (w.start.x - a1.x) * ux + (w.start.z - a1.z) * uz;
+              const tw2 = (w.end.x - a1.x) * ux + (w.end.z - a1.z) * uz;
+              const c0 = Math.max(sh0, Math.min(tw1, tw2));
+              const c1 = Math.min(sh1, Math.max(tw1, tw2));
+              if (c1 > c0 + 0.01) covered.push([c0, c1]);
+            }
+
+            covered.sort((p, q) => p[0] - q[0]);
+            let cursor = sh0;
+            let maxGap = 0;
+            for (const [c0, c1] of covered) {
+              if (c0 - cursor > maxGap) maxGap = c0 - cursor;
+              if (c1 > cursor) cursor = c1;
+            }
+            if (sh1 - cursor > maxGap) maxGap = sh1 - cursor;
+
+            if (maxGap >= 0.75) {
+              connected.add(other.id);
+              foundOpenEdge = true;
+              break;
+            }
+          }
+        }
+        }
+      }
+
+      // Also honor explicit connectsRooms declared on any passage opening
+      for (const op of floor.openings) {
+        if (op.type !== 'door' && op.type !== 'sliding_door' && op.type !== 'archway' && op.type !== 'gate') continue;
+        if (op.connectsRooms && op.connectsRooms.includes(room.id)) {
+          for (const targetId of op.connectsRooms) {
+            if (targetId !== room.id && targetId !== 'exterior' && updatedRooms.some((r) => r.id === targetId)) {
+              connected.add(targetId);
             }
           }
         }
@@ -216,7 +416,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     category: ValidationCategory,
     message: string,
     suggestion: string,
-    extra?: { floorId?: string; entityId?: string; entityLabel?: string },
+    extra?: Partial<Omit<ValidationIssue, 'id' | 'severity' | 'category' | 'message' | 'suggestion'>>,
   ) => {
     issues.push({
       id: `val-${++seq}`,
@@ -228,7 +428,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     });
   };
 
-  const sortedFloors = [...building.floors].sort((a, b) => a.level - b.level);
+  const enriched = enrichBuildingRelationships(building);
+  const sortedFloors = [...enriched.floors].sort((a, b) => a.level - b.level);
+  const entranceOpeningIds: string[] = [];
+  const reviewDoorIds: string[] = [];
+  const entranceSeedRoomIds = new Set<string>();
 
   for (const floor of sortedFloors) {
     // 1. Wall connectivity validation (check endpoints against other walls or columns)
@@ -293,9 +497,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
       }
     }
 
-    // 4. Room boundary validation & overlap detection
+    // 4. Room boundary validation, realistic dimensions check, & overlap detection
     for (const room of floor.rooms) {
       const area = computePolygonArea(room.boundary);
+      const rb = computeRoomBounds(room.boundary);
+      const minSpan = Math.min(rb.width, rb.depth);
       if (room.boundary.length < 3 || area < 0.25) {
         push(
           'error',
@@ -304,6 +510,51 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'Redefine at least 3 distinct perimeter vertices forming a closed area.',
           { floorId: floor.id, entityId: room.id, entityLabel: room.name },
         );
+      } else {
+        const isEst = room.dimensionsEstimated ?? !building.calibration.isCalibrated;
+        const estSuffix = isEst ? ' [estimated]' : '';
+        // Realistic minimum dimension checks per room type
+        if (room.type === 'bedroom' && (minSpan < 2.1 || area < 6.5)) {
+          push(
+            minSpan < 1.8 || area < 5.0 ? 'error' : 'warning',
+            'dimensions',
+            `${floor.name}: Bedroom "${room.name}" appears cramped (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m, ${area.toFixed(1)} m²)${estSuffix}.`,
+            'Check floor plan proportions or calibrate scale so bedrooms remain usable (typically ≥ 2.4 m wide).',
+            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+          );
+        } else if ((room.type === 'living' || room.type === 'living_dining') && minSpan < 2.4) {
+          push(
+            minSpan < 2.0 ? 'error' : 'warning',
+            'dimensions',
+            `${floor.name}: Living space "${room.name}" is unusually narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
+            'Verify drawing aspect ratio and calibrate scale using a known wall dimension.',
+            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+          );
+        } else if (room.type === 'kitchen' && minSpan < 1.4) {
+          push(
+            minSpan < 1.1 ? 'error' : 'warning',
+            'dimensions',
+            `${floor.name}: Kitchen "${room.name}" is too narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
+            'Ensure clear aisle space in front of kitchen counters (≥ 1.5 m recommended).',
+            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+          );
+        } else if ((room.type === 'bathroom' || room.type === 'toilet') && minSpan < 1.0) {
+          push(
+            minSpan < 0.85 ? 'error' : 'warning',
+            'dimensions',
+            `${floor.name}: Bathroom "${room.name}" is too narrow (${rb.width.toFixed(2)}×${rb.depth.toFixed(2)} m)${estSuffix}.`,
+            'Confirm actual bathroom width from the drawing or calibrate scale.',
+            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+          );
+        } else if (room.type === 'corridor' && minSpan < 0.8) {
+          push(
+            'warning',
+            'dimensions',
+            `${floor.name}: Corridor "${room.name}" is narrower than 0.80 m (${minSpan.toFixed(2)} m)${estSuffix}.`,
+            'Widen passage or check wall spacing for comfortable walking clearance.',
+            { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, dimensionsEstimated: isEst },
+          );
+        }
       }
       if (room.type === 'unclassified') {
         push(
@@ -372,6 +623,57 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
         );
       }
+
+      const isPassage = op.type === 'door' || op.type === 'sliding_door' || op.type === 'archway' || op.type === 'gate';
+      if (isPassage) {
+        // Track entrances strictly on genuine exterior-perimeter ground-floor walls
+        // (ignores interior partitions wrongly marked isExternal in legacy/overlapping walls).
+        if (
+          floor.level === sortedFloors[0].level &&
+          (op.isEntrance === true || isOpeningOnExteriorPerimeter(wall, op, floor))
+        ) {
+          entranceOpeningIds.push(op.id);
+          for (const r of floor.rooms) {
+            if (r.openingIds?.includes(op.id) || op.connectsRooms?.includes(r.id)) {
+              entranceSeedRoomIds.add(r.id);
+            }
+          }
+        }
+        // Flag uncertain doors for review with explicit source provenance
+        if (op.reviewRequired || op.source === 'unknown' || op.confidence < 0.6) {
+          reviewDoorIds.push(op.id);
+          push(
+            'warning',
+            'door_alignment',
+            `${floor.name}: Door "${op.label ?? op.id}" (${op.source}) needs manual review (${Math.round(op.confidence * 100)}% confidence).`,
+            op.reviewReason ?? 'Confirm this door location, width, and swing direction against the uploaded drawing.',
+            {
+              floorId: floor.id,
+              entityId: op.id,
+              entityLabel: op.label ?? op.id,
+              openingSource: op.source,
+            },
+          );
+        }
+        // Verify NO other wall runs through or collinearly seals this door opening
+        const seg = getOpeningWorldSegment(wall, op);
+        if (seg) {
+          for (const otherWall of floor.walls) {
+            if (otherWall.id === wall.id) continue;
+            const crossesOpening = segmentsProperlyIntersect(seg.start, seg.end, otherWall.start, otherWall.end, 0.03);
+            const sealedCollinear = collinearOverlapLength(seg.start, seg.end, otherWall.start, otherWall.end, 0.1) >= 0.25;
+            if (crossesOpening || sealedCollinear) {
+              push(
+                'error',
+                'door_alignment',
+                `${floor.name}: Wall ${otherWall.id} overlaps and blocks door "${op.label ?? op.id}".`,
+                'Remove or split the blocking wall segment so the doorway cutout stays open.',
+                { floorId: floor.id, entityId: op.id, entityLabel: op.label ?? op.id },
+              );
+            }
+          }
+        }
+      }
     }
 
     // Check overlapping openings hosted on the same wall
@@ -409,10 +711,11 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
       }
     }
 
-    // 10. Furniture collision, out-of-room, floating, & doorway clearance validation
+    // 10. Furniture SAT-OBB collision, exact polygon containment, floating, doorway swing/strip & circulation validation
     const solidFurniture = floor.furniture.filter(
       (it) => it.category !== 'rug' && it.category !== 'curtains',
     );
+    const roomCoverageArea = new Map<string, number>();
     for (const item of floor.furniture) {
       const room = floor.rooms.find((r) => r.id === item.roomId);
       if (!room) {
@@ -421,7 +724,7 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           'furniture',
           `${floor.name}: "${item.name}" references missing room "${item.roomId}".`,
           'Assign this asset to a valid room or remove it.',
-          { floorId: floor.id, entityId: item.id, entityLabel: item.name },
+          { floorId: floor.id, entityId: item.id, entityLabel: item.name, code: 'OUT_OF_BOUNDS' },
         );
         continue;
       }
@@ -434,33 +737,203 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
           { floorId: floor.id, entityId: item.id, entityLabel: item.name },
         );
       }
+      const obb = furnitureToOBB(item);
       if (!isPointInPolygon(item.position, room.boundary)) {
+        push(
+          'error',
+          'furniture',
+          `${floor.name}: "${item.name}" sits outside room "${room.name}" polygon.`,
+          'Move this item inside the room boundary or run Layout Repair.',
+          { floorId: floor.id, entityId: item.id, roomId: room.id, entityLabel: item.name, code: 'OUT_OF_BOUNDS' },
+        );
+      } else if (
+        isSolidFurniture(item) &&
+        !obbInsidePolygon(obb, room.boundary, 0.04)
+      ) {
         push(
           'warning',
           'furniture',
-          `${floor.name}: "${item.name}" center sits outside room "${room.name}" polygon.`,
-          'Nudge the item back inside the room boundary in 3D Studio or re-run Auto-Furnish.',
-          { floorId: floor.id, entityId: item.id, entityLabel: item.name },
+          `${floor.name}: "${item.name}" footprint extends past the wall edge of "${room.name}".`,
+          'Nudge the item away from the corner or pick a more compact asset.',
+          { floorId: floor.id, entityId: item.id, roomId: room.id, entityLabel: item.name, code: 'OUT_OF_BOUNDS' },
         );
+      }
+
+      if (isSolidFurniture(item) && item.category !== 'car') {
+        const prev = roomCoverageArea.get(room.id) ?? 0;
+        roomCoverageArea.set(room.id, prev + item.dimensions.width * item.dimensions.depth);
       }
     }
 
+    // Check furniture blocking oriented inward door swing & doorway walking strips
+    for (const op of floor.openings) {
+      if (op.type !== 'door' && op.type !== 'sliding_door' && op.type !== 'archway' && op.type !== 'gate') continue;
+      const wall = floor.walls.find((w) => w.id === op.wallId);
+      if (!wall) continue;
+      const adjacentRooms = floor.rooms.filter(
+        (r) => r.openingIds?.includes(op.id) || op.connectsRooms?.includes(r.id),
+      );
+      const primaryRoom = adjacentRooms[0];
+      const swingOBB = getOrientedDoorSwingOBB(wall, op, primaryRoom);
+      const stripOBB = getOrientedDoorwayStripOBB(wall, op, op.type === 'door' ? 0.65 : 0.52, primaryRoom);
+      const oppStripOBB =
+        adjacentRooms.length >= 2
+          ? getOrientedDoorwayStripOBB(wall, op, op.type === 'door' ? 0.65 : 0.52, adjacentRooms[1])
+          : null;
+
+      for (const item of solidFurniture) {
+        if (item.category === 'car') continue;
+        const itemOBB = furnitureToOBB(item);
+        const swingArea = swingOBB && obbOverlapSAT(itemOBB, swingOBB, 0.01).overlapping
+          ? obbIntersectionArea(itemOBB, swingOBB)
+          : 0;
+        const stripArea = stripOBB && obbOverlapSAT(itemOBB, stripOBB, 0.01).overlapping
+          ? obbIntersectionArea(itemOBB, stripOBB)
+          : 0;
+        const oppArea = oppStripOBB && obbOverlapSAT(itemOBB, oppStripOBB, 0.01).overlapping
+          ? obbIntersectionArea(itemOBB, oppStripOBB)
+          : 0;
+        const bestArea = Math.max(swingArea, stripArea, oppArea);
+        if (bestArea >= 0.09) {
+          const isSwing = swingArea >= stripArea && swingArea >= oppArea && swingArea >= 0.09;
+          push(
+            'error',
+            'circulation',
+            `${floor.name}: "${item.name}" blocks door "${op.label ?? op.id}" (${op.source}) ${isSwing ? 'swing' : 'clearance'} (~${bestArea.toFixed(2)} m²).`,
+            'Reposition or remove the blocking furniture to restore clear door swing and walking access.',
+            {
+              floorId: floor.id,
+              entityId: item.id,
+              roomId: item.roomId,
+              entityLabel: item.name,
+              openingSource: op.source,
+              code: isSwing ? 'DOOR_SWING_BLOCKED' : 'DOORWAY_BLOCKED',
+            },
+          );
+        }
+      }
+    }
+
+    // Check pairwise SAT OBB collisions & tight walking gaps inside each room
     for (let i = 0; i < solidFurniture.length; i++) {
       for (let j = i + 1; j < solidFurniture.length; j++) {
         const a = solidFurniture[i];
         const b = solidFurniture[j];
         if (a.roomId !== b.roomId) continue;
-        // Skip intentional nightstand-to-bed or desk/chair pairings that sit flush
-        const area = boxesOverlapArea(getFurnitureFootprintBox(a), getFurnitureFootprintBox(b));
+        const obbA = furnitureToOBB(a);
+        const obbB = furnitureToOBB(b);
+        const sat = obbOverlapSAT(obbA, obbB, 0.01);
+        const area = sat.overlapping ? obbIntersectionArea(obbA, obbB) : 0;
         if (area >= 0.08) {
           push(
             'error',
             'furniture',
             `${floor.name}: Furniture collision between "${a.name}" and "${b.name}" (~${area.toFixed(2)} m² overlap).`,
-            'Reposition one of the items in 3D Studio or re-run Auto-Furnish for this room.',
-            { floorId: floor.id, entityId: a.id, entityLabel: `${a.name} / ${b.name}` },
+            'Reposition one of the items in 3D Studio or run Layout Repair for this room.',
+            { floorId: floor.id, entityId: a.id, roomId: a.roomId, entityLabel: `${a.name} / ${b.name}`, code: 'ITEM_OVERLAP' },
           );
+        } else if (
+          !areFurniturePaired(a.category, b.category) &&
+          a.category !== 'planter' &&
+          b.category !== 'planter' &&
+          a.category !== 'floor_lamp' &&
+          b.category !== 'floor_lamp'
+        ) {
+          const gap = obbGapDistance(obbA, obbB);
+          // Warn only on tight pinch points between major items (ignore touching against same wall if < 0.08m side-by-side)
+          if (gap > 0.08 && gap < 0.35) {
+            push(
+              'warning',
+              'circulation',
+              `${floor.name}: Tight walking gap (${gap.toFixed(2)} m) between "${a.name}" and "${b.name}".`,
+              'Leave at least 0.55–0.75 m aisle clearance so occupants can walk comfortably.',
+              { floorId: floor.id, entityId: a.id, roomId: a.roomId, entityLabel: `${a.name} / ${b.name}`, code: 'NARROW_CORRIDOR' },
+            );
+          }
         }
+      }
+    }
+
+    // 10b. Bounded chamfer circulation grid: through-routes, isolated floor, narrow corridors, item reachability, overcrowding
+    for (const room of floor.rooms) {
+      if (room.type === 'parking') continue;
+      const roomItems = floor.furniture.filter((it) => it.roomId === room.id);
+      const roomArea = computePolygonArea(room.boundary);
+      const covered = roomCoverageArea.get(room.id) ?? 0;
+      if (roomArea >= 4.0 && covered / roomArea > 0.60) {
+        push(
+          'warning',
+          'circulation',
+          `${floor.name}: Room "${room.name}" is overcrowded (${Math.round((covered / roomArea) * 100)}% floor coverage).`,
+          'Remove or downsize furniture to keep coverage under 60% for comfortable circulation.',
+          { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, code: 'OVERCROWDED' },
+        );
+      }
+
+      if (roomItems.length === 0) continue;
+      const isCompact = COMPACT_SERVICE_ROOMS.has(room.type);
+      const comfortPath = isCompact ? SECONDARY_PATH_WIDTH : MAIN_PATH_WIDTH;
+      const circ = analyzeRoomCirculation(room, floor, roomItems, {
+        mainPathWidth: comfortPath,
+        bodyWidth: BODY_WIDTH,
+      });
+
+      if (circ.isolatedAreaSqm > 1.0 && circ.checkedOpeningIds.length > 0) {
+        push(
+          'error',
+          'circulation',
+          `${floor.name}: "${room.name}" has ${circ.isolatedAreaSqm.toFixed(1)} m² of floor area cut off from doorways (below ${BODY_WIDTH.toFixed(2)} m walking width).`,
+          'Rearrange or compact blocking furniture to restore a continuous walking path.',
+          { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, code: 'CIRCULATION_BLOCKED' },
+        );
+      }
+
+      if (circ.disconnectedOpeningPairs.length > 0) {
+        // Check whether disconnected at body width (critical error) vs. only comfort width (warning)
+        const bodyCirc = analyzeRoomCirculation(room, floor, roomItems, {
+          mainPathWidth: BODY_WIDTH,
+          bodyWidth: BODY_WIDTH,
+        });
+        const hardBlocked = bodyCirc.disconnectedOpeningPairs.length > 0;
+        const [opA, opB] = (hardBlocked ? bodyCirc : circ).disconnectedOpeningPairs[0];
+        push(
+          hardBlocked ? 'error' : 'warning',
+          'circulation',
+          `${floor.name}: Walkable route between openings "${opA}" and "${opB}" inside "${room.name}" is ${hardBlocked ? 'blocked' : `narrower than ${comfortPath.toFixed(2)} m`}.`,
+          `Keep a clear ${comfortPath.toFixed(2)} m corridor connecting the doorways of "${room.name}".`,
+          {
+            floorId: floor.id,
+            entityId: room.id,
+            roomId: room.id,
+            entityLabel: room.name,
+            code: hardBlocked ? 'PATH_BLOCKED_THROUGH_ROOM' : 'NARROW_CORRIDOR',
+          },
+        );
+      } else if (
+        circ.narrowestCorridorMeters !== null &&
+        circ.narrowestCorridorMeters < comfortPath - 0.02
+      ) {
+        push(
+          'warning',
+          'circulation',
+          `${floor.name}: Narrowest walking passage inside "${room.name}" is ${circ.narrowestCorridorMeters.toFixed(2)} m (target ≥ ${comfortPath.toFixed(2)} m).`,
+          'Shift furniture closer to walls to widen the primary circulation path.',
+          { floorId: floor.id, entityId: room.id, roomId: room.id, entityLabel: room.name, code: 'NARROW_CORRIDOR' },
+        );
+      }
+
+      if (circ.unreachableItemIds.length > 0 && !isCompact) {
+        const names = circ.unreachableItemIds
+          .map((id) => roomItems.find((it) => it.id === id)?.name ?? id)
+          .slice(0, 3)
+          .join(', ');
+        push(
+          'warning',
+          'circulation',
+          `${floor.name}: ${circ.unreachableItemIds.length} item(s) in "${room.name}" cannot be reached within arm's length (${names}).`,
+          'Open a ≥ 0.55 m access gap so occupants can walk up to each item.',
+          { floorId: floor.id, entityId: circ.unreachableItemIds[0], roomId: room.id, entityLabel: room.name, code: 'ITEM_UNREACHABLE' },
+        );
       }
     }
   }
@@ -506,19 +979,21 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     }
   }
 
-  // 8. Floor footprint consistency across levels
+  // 8. Floor footprint consistency AND X/Z alignment across levels
   for (let i = 0; i < sortedFloors.length - 1; i++) {
     const fA = floorFootprintBounds(sortedFloors[i]);
     const fB = floorFootprintBounds(sortedFloors[i + 1]);
     if (!fA || !fB) continue;
     const widthDiff = Math.abs((fB.maxX - fB.minX) - (fA.maxX - fA.minX));
     const depthDiff = Math.abs((fB.maxZ - fB.minZ) - (fA.maxZ - fA.minZ));
-    if (widthDiff > 1.2 || depthDiff > 1.2) {
+    const shiftX = Math.max(Math.abs(fB.minX - fA.minX), Math.abs(fB.maxX - fA.maxX));
+    const shiftZ = Math.max(Math.abs(fB.minZ - fA.minZ), Math.abs(fB.maxZ - fA.maxZ));
+    if (shiftX > 1.5 || shiftZ > 1.5 || widthDiff > 1.2 || depthDiff > 1.2) {
       push(
-        'warning',
+        shiftX > 2.5 || shiftZ > 2.5 ? 'error' : 'warning',
         'footprint',
-        `${sortedFloors[i + 1].name} enclosed footprint differs from ${sortedFloors[i].name} (ΔW ${widthDiff.toFixed(2)} m, ΔD ${depthDiff.toFixed(2)} m).`,
-        'Confirm whether upper-floor cantilevers or setbacks match the architectural drawing.',
+        `${sortedFloors[i + 1].name} footprint is misaligned with ${sortedFloors[i].name} (ΔW ${widthDiff.toFixed(2)} m, ΔD ${depthDiff.toFixed(2)} m, edge shift ${Math.max(shiftX, shiftZ).toFixed(2)} m).`,
+        'Align upper-floor exterior walls to the Ground Floor footprint unless intentional cantilevers exist.',
         { floorId: sortedFloors[i + 1].id },
       );
     } else if (widthDiff > 0.25 || depthDiff > 0.25) {
@@ -532,12 +1007,150 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     }
   }
 
+  // 11. External entrance check & full-building BFS room reachability
+  const allRooms = sortedFloors.flatMap((f) => f.rooms);
+  const allRoomIds = new Set(allRooms.map((r) => r.id));
+  const reachable = new Set<string>();
+  const adjacency = new Map<string, Set<string>>();
+
+  for (const r of allRooms) {
+    adjacency.set(r.id, new Set(r.connectedRooms.filter((cid) => allRoomIds.has(cid))));
+  }
+  // Connect staircase rooms across consecutive floors when aligned
+  for (let i = 0; i < sortedFloors.length - 1; i++) {
+    const lower = sortedFloors[i];
+    const upper = sortedFloors[i + 1];
+    for (const ls of lower.staircases) {
+      const match = upper.staircases.find((us) => distance2D(ls.position, us.position) <= 1.5);
+      if (!match) continue;
+      const lowerStairRooms = lower.rooms.filter(
+        (r) => r.type === 'staircase' || isPointInPolygon({ x: ls.position.x + ls.width * 0.5, z: ls.position.z + ls.length * 0.5 }, r.boundary),
+      );
+      const upperStairRooms = upper.rooms.filter(
+        (r) => r.type === 'staircase' || isPointInPolygon({ x: match.position.x + match.width * 0.5, z: match.position.z + match.length * 0.5 }, r.boundary),
+      );
+      for (const lr of lowerStairRooms) {
+        for (const ur of upperStairRooms) {
+          adjacency.get(lr.id)?.add(ur.id);
+          adjacency.get(ur.id)?.add(lr.id);
+        }
+      }
+    }
+  }
+
+  if (sortedFloors.length > 0 && sortedFloors[0].rooms.length > 0) {
+    if (entranceOpeningIds.length === 0) {
+      push(
+        'error',
+        'connectivity',
+        `${sortedFloors[0].name}: Missing external entrance door.`,
+        'Add or mark at least one external entrance door in AI Architect before building the 3D house.',
+        { floorId: sortedFloors[0].id },
+      );
+    }
+
+    const queue: string[] = Array.from(entranceSeedRoomIds);
+    for (const sid of queue) reachable.add(sid);
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const next of adjacency.get(curr) ?? []) {
+        if (!reachable.has(next)) {
+          reachable.add(next);
+          queue.push(next);
+        }
+      }
+    }
+
+    // Also treat open-air parking/verandah rooms on ground floor as externally approachable
+    for (const r of sortedFloors[0].rooms) {
+      if (r.type === 'parking' || r.type === 'verandah') {
+        reachable.add(r.id);
+      }
+    }
+  }
+
+  const unreachableRoomIds: string[] = [];
+  if (entranceOpeningIds.length > 0) {
+    for (const floor of sortedFloors) {
+      for (const r of floor.rooms) {
+        if (reachable.has(r.id)) continue;
+        unreachableRoomIds.push(r.id);
+        const isEnclosedHabitable = r.type !== 'balcony' && r.type !== 'utility';
+        const shared = findSharedWallsForRoom(r, floor, reachable);
+        const best = shared[0];
+        const extraMsg = best
+          ? ` Shared wall ${best.wall.id} (${best.length.toFixed(2)} m) with "${best.neighbor.name}" has ${best.hasOpening ? `an unlinked ${best.openingSource ?? 'existing'} opening` : 'no door opening'}.`
+          : '';
+        const suggestion = best
+          ? `Add or confirm a door opening on wall ${best.wall.id} between "${r.name}" and "${best.neighbor.name}" (${best.length.toFixed(2)} m shared wall).`
+          : 'Add an internal door connecting this space to an adjacent hallway or living area.';
+        push(
+          isEnclosedHabitable ? 'error' : 'warning',
+          'connectivity',
+          `${floor.name}: Room "${r.name}" is unreachable — no walkable door path from the main entrance.${extraMsg}`,
+          suggestion,
+          {
+            floorId: floor.id,
+            entityId: r.id,
+            roomId: r.id,
+            entityLabel: r.name,
+            suggestedWallId: best?.wall.id,
+            suggestedWallLength: best?.length,
+            neighborRoomId: best?.neighbor.id,
+            neighborRoomName: best?.neighbor.name,
+            openingSource: best?.openingSource,
+            code: 'ROOM_UNREACHABLE',
+          },
+        );
+      }
+    }
+  } else {
+    for (const floor of sortedFloors) {
+      if (floor.rooms.length < 2) continue;
+      for (const r of floor.rooms) {
+        if (r.type === 'parking' || r.type === 'verandah') continue;
+        if ((adjacency.get(r.id)?.size ?? 0) === 0) {
+          unreachableRoomIds.push(r.id);
+          const shared = findSharedWallsForRoom(r, floor);
+          const best = shared[0];
+          const extraMsg = best
+            ? ` Shared wall ${best.wall.id} (${best.length.toFixed(2)} m) with "${best.neighbor.name}" has no usable door.`
+            : '';
+          push(
+            r.type !== 'balcony' && r.type !== 'utility' ? 'error' : 'warning',
+            'connectivity',
+            `${floor.name}: Room "${r.name}" is unreachable and disconnected (0 doors).${extraMsg}`,
+            best
+              ? `Add a door opening on wall ${best.wall.id} connecting "${r.name}" and "${best.neighbor.name}".`
+              : 'Add an internal door connecting this room to an adjacent space.',
+            {
+              floorId: floor.id,
+              entityId: r.id,
+              roomId: r.id,
+              entityLabel: r.name,
+              suggestedWallId: best?.wall.id,
+              suggestedWallLength: best?.length,
+              neighborRoomId: best?.neighbor.id,
+              neighborRoomName: best?.neighbor.name,
+              code: 'ROOM_UNREACHABLE',
+            },
+          );
+        }
+      }
+    }
+  }
+
+  const estimatedRoomIds = allRooms
+    .filter((r) => r.dimensionsEstimated ?? !building.calibration.isCalibrated)
+    .map((r) => r.id);
+
   if (!building.calibration.isCalibrated) {
     push(
       'info',
       'footprint',
-      'Scale calibration not yet confirmed — dimensions shown are proportional estimates.',
-      'Enter one known real-world measurement in AI Architect Scale Calibration to lock exact metric spans.',
+      `Scale calibration not yet confirmed — ${estimatedRoomIds.length}/${allRooms.length} room dimension(s) are proportional estimates (${building.footprint.width.toFixed(2)} m × ${building.footprint.depth.toFixed(2)} m).`,
+      'Enter one known real-world measurement (room span or overall building width/depth) in AI Architect Scale Calibration.',
+      { dimensionsEstimated: true },
     );
   }
 
@@ -552,5 +1165,12 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     warningCount,
     infoCount,
     isValid: errorCount === 0,
+    connectivity: {
+      entranceOpeningIds,
+      reachableRoomIds: Array.from(reachable),
+      unreachableRoomIds,
+      reviewDoorIds,
+      estimatedRoomIds,
+    },
   };
 }

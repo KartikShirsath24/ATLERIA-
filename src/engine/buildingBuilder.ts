@@ -13,6 +13,8 @@ import {
 import {
   computeRoomBounds,
   computeWallSegments,
+  isPointInPolygon,
+  pointToSegmentDistance,
   wallAngle,
   wallLength,
 } from '../utils/geometryMath';
@@ -39,6 +41,7 @@ export interface BuildSceneOptions {
   maxAnisotropy: number;
   isSoftwareGl: boolean;
   onAsyncAssetReady?: () => void;
+  onAssetError?: (url: string, err: unknown) => void;
 }
 
 export interface BuiltBuildingResult {
@@ -75,13 +78,176 @@ function makeWorldBox(w: number, h: number, d: number, metersPerTile = 2.2): THR
 }
 
 /**
+ * Computes world-space axis-aligned bounding box of a staircase (accounting for rotation).
+ */
+export function getStairWorldBounds(st: Staircase): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const cos = Math.cos(-st.rotation);
+  const sin = Math.sin(-st.rotation);
+  const corners = [
+    { lx: 0, lz: 0 },
+    { lx: st.width, lz: 0 },
+    { lx: st.width, lz: st.length },
+    { lx: 0, lz: st.length },
+  ].map((c) => ({
+    x: st.position.x + c.lx * cos + c.lz * sin,
+    z: st.position.z - c.lx * sin + c.lz * cos,
+  }));
+  return {
+    minX: Math.min(...corners.map((c) => c.x)),
+    maxX: Math.max(...corners.map((c) => c.x)),
+    minZ: Math.min(...corners.map((c) => c.z)),
+    maxZ: Math.max(...corners.map((c) => c.z)),
+  };
+}
+
+/**
+ * Clips a rectangular lower-floor staircase cutout against a room's polygon bounding box.
+ * Returns null if no meaningful overlap exists.
+ */
+export function clipStairHoleToPolygon(
+  st: Staircase,
+  roomBoundary: Point2D[],
+): Point2D[] | null {
+  if (roomBoundary.length < 3) return null;
+  const sb = getStairWorldBounds(st);
+  const rb = computeRoomBounds(roomBoundary);
+  const minX = Math.max(sb.minX, rb.minX + 0.08);
+  const maxX = Math.min(sb.maxX, rb.maxX - 0.08);
+  const minZ = Math.max(sb.minZ, rb.minZ + 0.08);
+  const maxZ = Math.min(sb.maxZ, rb.maxZ - 0.08);
+  if (maxX - minX < 0.45 || maxZ - minZ < 0.45) return null;
+
+  const corners: Point2D[] = [
+    { x: minX, z: minZ },
+    { x: maxX, z: minZ },
+    { x: maxX, z: maxZ },
+    { x: minX, z: maxZ },
+  ];
+  const center = { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
+  if (!isPointInPolygon(center, roomBoundary) && !corners.every((c) => isPointInPolygon(c, roomBoundary))) {
+    return null;
+  }
+  return corners;
+}
+
+/**
+ * Resolves the local Z normal sign (+1 or -1) pointing strictly outdoors for an opening.
+ */
+export function resolveExteriorNormalSign(
+  wall: Wall,
+  op: Pick<Opening, 'offsetAlongWall' | 'width'>,
+  floorRooms?: Room[],
+): 1 | -1 {
+  const ang = wallAngle(wall);
+  const nx = -Math.sin(ang);
+  const nz = Math.cos(ang);
+  const len = wallLength(wall);
+  const clamped = Math.max(op.width * 0.5 + 0.05, Math.min(len - op.width * 0.5 - 0.05, op.offsetAlongWall));
+  const midX = wall.start.x + Math.cos(ang) * clamped;
+  const midZ = wall.start.z + Math.sin(ang) * clamped;
+  const probePlus = { x: midX + nx * 0.55, z: midZ + nz * 0.55 };
+  const probeMinus = { x: midX - nx * 0.55, z: midZ - nz * 0.55 };
+  const plusInside = Boolean(floorRooms?.some((r) => isPointInPolygon(probePlus, r.boundary)));
+  const minusInside = Boolean(floorRooms?.some((r) => isPointInPolygon(probeMinus, r.boundary)));
+  if (plusInside && !minusInside) return -1;
+  if (!plusInside && minusInside) return 1;
+  // Fallback: prefer outward from overall floor centroid
+  if (floorRooms && floorRooms.length > 0) {
+    let cx = 0;
+    let cz = 0;
+    let n = 0;
+    for (const r of floorRooms) {
+      for (const p of r.boundary) {
+        cx += p.x;
+        cz += p.z;
+        n++;
+      }
+    }
+    if (n > 0) {
+      cx /= n;
+      cz /= n;
+      const dot = (midX - cx) * nx + (midZ - cz) * nz;
+      return dot >= 0 ? 1 : -1;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Computes endpoint miter/lap extensions (in meters) so L-corners and T-junctions seal cleanly.
+ */
+export function computeWallEndpointExtensions(
+  wall: Wall,
+  allWalls: Wall[],
+): { startExt: number; endExt: number } {
+  const len = wallLength(wall);
+  if (len < 0.05) return { startExt: 0, endExt: 0 };
+  const ang = wallAngle(wall);
+  const ux = Math.cos(ang);
+  const uz = Math.sin(ang);
+
+  const probeEnd = (pt: Point2D): number => {
+    let best = 0;
+    for (const other of allWalls) {
+      if (other.id === wall.id) continue;
+      if (pointToSegmentDistance(pt, other.start, other.end) > 0.14) continue;
+      const oAng = wallAngle(other);
+      const parallel = Math.abs(ux * Math.cos(oAng) + uz * Math.sin(oAng));
+      if (parallel > 0.85) continue;
+      best = Math.max(best, Math.min(0.18, other.thickness * 0.5));
+    }
+    return best;
+  };
+
+  return {
+    startExt: probeEnd(wall.start),
+    endExt: probeEnd(wall.end),
+  };
+}
+
+/**
+ * Returns only exterior polygon edges of a balcony that do not border an enclosed room
+ * (prevents placing railings across internal balcony doors or adjoining walls).
+ */
+export function getOpenBalconyEdges(
+  balcony: Room,
+  floorRooms: Room[],
+): Array<{ start: Point2D; end: Point2D }> {
+  const b = balcony.boundary;
+  const open: Array<{ start: Point2D; end: Point2D }> = [];
+  const otherRooms = floorRooms.filter((r) => r.id !== balcony.id && r.type !== 'balcony');
+  for (let i = 0; i < b.length; i++) {
+    const start = b[i];
+    const end = b[(i + 1) % b.length];
+    const len = Math.hypot(end.x - start.x, end.z - start.z);
+    if (len < 0.25) continue;
+    const mid = { x: (start.x + end.x) * 0.5, z: (start.z + end.z) * 0.5 };
+    const nx = -(end.z - start.z) / len;
+    const nz = (end.x - start.x) / len;
+    const p1 = { x: mid.x + nx * 0.35, z: mid.z + nz * 0.35 };
+    const p2 = { x: mid.x - nx * 0.35, z: mid.z - nz * 0.35 };
+    const touchesOther = otherRooms.some(
+      (r) =>
+        isPointInPolygon(p1, r.boundary) ||
+        isPointInPolygon(p2, r.boundary) ||
+        r.boundary.some((pt, k) => pointToSegmentDistance(mid, pt, r.boundary[(k + 1) % r.boundary.length]) < 0.2),
+    );
+    if (!touchesOther) {
+      open.push({ start, end });
+    }
+  }
+  return open;
+}
+
+/**
  * Builds an exact extruded horizontal slab directly from arbitrary room polygon vertices
- * (supports L-shaped rooms like Living & Dining Hall without overlapping parking porticos).
+ * with optional interior cutout holes (used for multi-floor stairwell voids).
  */
 function buildPolygonSlabGeometry(
   boundary: Point2D[],
   thickness: number,
   metersPerTile: number,
+  holes?: Point2D[][],
 ): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   // Map world (x, z) onto shape (x, -z) so rotating -PI/2 around X yields exact world (x, y, z)
@@ -90,6 +256,19 @@ function buildPolygonSlabGeometry(
     shape.lineTo(boundary[i].x, -boundary[i].z);
   }
   shape.closePath();
+
+  if (holes && holes.length > 0) {
+    for (const hPts of holes) {
+      if (hPts.length < 3) continue;
+      const hole = new THREE.Path();
+      hole.moveTo(hPts[0].x, -hPts[0].z);
+      for (let i = 1; i < hPts.length; i++) {
+        hole.lineTo(hPts[i].x, -hPts[i].z);
+      }
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+  }
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth: thickness,
@@ -117,6 +296,8 @@ function buildOpeningAssembly(
   exteriorWindowStyle: CanonicalBuilding['exterior']['windowStyle'],
   maxAnisotropy: number,
   isSoftwareGl: boolean,
+  floorRooms?: Room[],
+  isCoveredOutside = false,
 ): THREE.Group {
   const g = new THREE.Group();
   g.userData = {
@@ -157,9 +338,39 @@ function buildOpeningAssembly(
   head.position.set(0, h - frameBar * 0.5, 0);
   g.add(head);
 
-  if (op.type === 'window' || op.type === 'vent' || op.type === 'sliding_door') {
+  if (op.type === 'sliding_door') {
+    // Dual track sill & twin offset glass panes with slim metal stiles + pull handles
+    const track = new THREE.Mesh(makeWorldBox(w + 0.06, 0.04, t + 0.06, 1.5), frameMat);
+    track.position.set(0, 0.02, 0);
+    track.receiveShadow = true;
+    g.add(track);
+
+    const innerW = Math.max(0.5, w - frameBar * 2);
+    const paneW = innerW * 0.54;
+    const paneH = Math.max(1.5, h - frameBar - 0.04);
+    const addSlidingLeaf = (cx: number, cz: number, pullDir: number) => {
+      const leaf = new THREE.Group();
+      leaf.position.set(cx, 0.04 + paneH * 0.5, cz);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(paneW - 0.06, paneH - 0.08, 0.018), glassMat);
+      leaf.add(glass);
+      const stileL = new THREE.Mesh(makeWorldBox(0.038, paneH, 0.042, 1.5), frameMat);
+      stileL.position.x = -paneW * 0.5 + 0.019;
+      const stileR = stileL.clone();
+      stileR.position.x = paneW * 0.5 - 0.019;
+      const railT = new THREE.Mesh(makeWorldBox(paneW, 0.04, 0.042, 1.5), frameMat);
+      railT.position.y = paneH * 0.5 - 0.02;
+      const railB = railT.clone();
+      railB.position.y = -paneH * 0.5 + 0.02;
+      const pull = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.24, 0.055), brassMat);
+      pull.position.set(pullDir * (paneW * 0.5 - 0.08), 0, 0.025);
+      leaf.add(stileL, stileR, railT, railB, pull);
+      g.add(leaf);
+    };
+    addSlidingLeaf(-innerW * 0.24, -0.028, 1);
+    addSlidingLeaf(innerW * 0.24, 0.028, -1);
+  } else if (op.type === 'window' || op.type === 'vent') {
     const sill = new THREE.Mesh(
-      makeWorldBox(w + 0.08, op.type === 'sliding_door' ? 0.045 : 0.065, t + 0.08, 1.5),
+      makeWorldBox(w + 0.08, 0.065, t + 0.08, 1.5),
       op.type === 'window' && wall.isExternal ? concreteMat : frameMat,
     );
     sill.position.set(0, 0.02, 0);
@@ -174,13 +385,15 @@ function buildOpeningAssembly(
     glass.position.set(0, h * 0.5, 0);
     g.add(glass);
 
-    // Subtle exterior chajja / architectural sunshade hood on exterior windows
+    // Exterior chajja / sunshade hood projected strictly outdoors via outward normal probe
     if (op.type === 'window' && wall.isExternal) {
+      const dirSign = resolveExteriorNormalSign(wall, op, floorRooms);
+      const chajjaDepth = 0.36;
       const chajja = new THREE.Mesh(
-        makeWorldBox(w + 0.24, 0.075, 0.36, 2.0),
+        makeWorldBox(w + 0.24, 0.075, chajjaDepth, 2.0),
         concreteMat,
       );
-      chajja.position.set(0, h + 0.04, 0.0);
+      chajja.position.set(0, h + 0.04, dirSign * (wall.thickness * 0.5 + chajjaDepth * 0.5 - 0.02));
       chajja.castShadow = true;
       chajja.receiveShadow = true;
       g.add(chajja);
@@ -196,27 +409,58 @@ function buildOpeningAssembly(
       louver.position.set(0, h * 0.5, 0);
       g.add(louver);
     }
-  } else if (op.type === 'door') {
-    const leafW = w - frameBar * 2;
-    const leafH = h - frameBar;
+  } else if (op.type === 'door' || op.type === 'gate') {
+    const threshold = new THREE.Mesh(
+      makeWorldBox(w + 0.04, 0.025, t + 0.02, 1.5),
+      concreteMat,
+    );
+    threshold.position.set(0, 0.012, 0);
+    threshold.receiveShadow = true;
+    g.add(threshold);
+
+    const leafW = Math.max(0.4, w - frameBar * 2);
+    const leafH = Math.max(1.6, h - frameBar - 0.02);
     const leaf = new THREE.Mesh(makeWorldBox(leafW, leafH, 0.055, 1.6), doorWoodMat);
     leaf.castShadow = true;
     leaf.receiveShadow = true;
+
+    const hingeLeft = !op.direction.endsWith('right');
+    const swingOut = op.direction.startsWith('outward');
     const hingeGroup = new THREE.Group();
-    hingeGroup.position.set(-leafW * 0.5, 0, 0);
-    leaf.position.set(leafW * 0.5, leafH * 0.5, 0);
-    // Raised teak trim inlay on main door
-    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.03, 0.12), brassMat);
-    handle.position.set(leafW - 0.1, 1.0, 0.028);
-    hingeGroup.add(leaf);
-    hingeGroup.add(handle);
-    hingeGroup.rotation.y = op.direction === 'outward_right' ? 0.25 : -0.22;
+    hingeGroup.position.set(hingeLeft ? -leafW * 0.5 : leafW * 0.5, 0.02, 0);
+    const leafOffsetX = hingeLeft ? leafW * 0.5 : -leafW * 0.5;
+    leaf.position.set(leafOffsetX, leafH * 0.5, 0);
+
+    // Subtle inset panel molding for crisp interior read
+    const panel = new THREE.Mesh(
+      makeWorldBox(leafW * 0.72, leafH * 0.36, 0.068, 1.2),
+      frameMat,
+    );
+    panel.position.set(leafOffsetX, leafH * 0.68, 0);
+    const panelLow = new THREE.Mesh(
+      makeWorldBox(leafW * 0.72, leafH * 0.28, 0.068, 1.2),
+      frameMat,
+    );
+    panelLow.position.set(leafOffsetX, leafH * 0.24, 0);
+
+    const handleX = hingeLeft ? leafW - 0.1 : -(leafW - 0.1);
+    const handleOut = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.06), brassMat);
+    handleOut.position.set(handleX, 1.0, 0.055);
+    const handleIn = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.06), brassMat);
+    handleIn.position.set(handleX, 1.0, -0.055);
+    hingeGroup.add(leaf, panel, panelLow, handleOut, handleIn);
+    hingeGroup.rotation.y = (hingeLeft ? -1 : 1) * (swingOut ? -0.28 : 0.26);
     g.add(hingeGroup);
 
-    // Subtle porch canopy overhang for external entry doors
-    if (wall.isExternal && op.label?.toLowerCase().includes('main')) {
+    const isMainEntry =
+      wall.isExternal &&
+      Boolean(op.isEntrance || op.type === 'gate' || /\b(main|entry|entrance|front)\b/i.test(op.label ?? ''));
+    if (isMainEntry && !isCoveredOutside) {
+      // Probe local +Z vs -Z normal in world space so canopy ALWAYS projects outdoors
+      const dirSign = resolveExteriorNormalSign(wall, op, floorRooms);
+
       const canopy = new THREE.Mesh(makeWorldBox(w + 0.9, 0.1, 0.95, 2.0), concreteMat);
-      canopy.position.set(0, h + 0.12, 0.42);
+      canopy.position.set(0, h + 0.12, dirSign * 0.42);
       canopy.castShadow = true;
       g.add(canopy);
       const downGlow = getSharedMaterial(
@@ -224,7 +468,7 @@ function buildOpeningAssembly(
         () => new THREE.MeshStandardMaterial({ color: '#ffeaC2', emissive: '#f5be60', emissiveIntensity: 1.6 }),
       );
       const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.02, 12), downGlow);
-      disc.position.set(0, h + 0.06, 0.42);
+      disc.position.set(0, h + 0.06, dirSign * 0.42);
       g.add(disc);
     }
   }
@@ -252,10 +496,18 @@ function buildStaircaseAssembly(
   isSoftwareGl: boolean,
 ): THREE.Group {
   const g = new THREE.Group();
+  const styleLabel =
+    st.style === 'straight'
+      ? 'Straight Staircase'
+      : st.style === 'l_shaped'
+        ? 'L-Shaped Staircase'
+        : st.style === 'u_shaped'
+          ? 'U-Shaped Staircase'
+          : 'Dog-Leg Staircase';
   g.userData = {
     kind: 'staircase',
     floorId: st.floorId,
-    label: 'Dog-Leg Staircase',
+    label: styleLabel,
   };
 
   const stepSpec = findMaterial(st.materialId, customMaterials);
@@ -265,56 +517,129 @@ function buildStaircaseAssembly(
   const tileM = getMaterialTileMeters(stepSpec);
 
   const totalRise = floorHeight + slabThickness;
-  const halfSteps = Math.floor(st.stepsCount / 2);
-  const riser = totalRise / st.stepsCount;
-  const flightW = st.width * 0.44;
-  const tread = Math.min(st.treadDepth, (st.length - 0.85) / Math.max(1, halfSteps));
-
-  for (let i = 0; i < halfSteps; i++) {
-    const h = (i + 1) * riser;
-    const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
-    step.position.set(flightW * 0.5, h - riser * 0.5, 0.25 + i * tread);
-    step.castShadow = true;
-    step.receiveShadow = true;
-    g.add(step);
-  }
-
-  const midY = halfSteps * riser;
-  const landing = new THREE.Mesh(makeWorldBox(st.width, 0.16, 0.88, tileM), stepMat);
-  landing.position.set(st.width * 0.5, midY - 0.08, st.length - 0.44);
-  landing.castShadow = true;
-  landing.receiveShadow = true;
-  g.add(landing);
-
-  const remSteps = st.stepsCount - halfSteps;
-  for (let i = 0; i < remSteps; i++) {
-    const h = midY + (i + 1) * riser;
-    const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
-    step.position.set(st.width - flightW * 0.5, h - riser * 0.5, st.length - 0.9 - i * tread);
-    step.castShadow = true;
-    step.receiveShadow = true;
-    g.add(step);
-  }
-
-  // Central glass balustrade + bronze handrail on both flights
+  const riser = totalRise / Math.max(1, st.stepsCount);
   const railHeight = 0.86;
-  const spanLen = Math.max(0.2, halfSteps * tread);
-  const pitch = Math.atan2(midY, spanLen);
 
-  const handrail1 = new THREE.Mesh(makeWorldBox(0.055, 0.055, spanLen, 1.5), railMat);
-  handrail1.position.set(flightW + 0.04, midY * 0.5 + railHeight, 0.25 + spanLen * 0.5);
-  handrail1.rotation.x = -pitch;
-  g.add(handrail1);
+  if (st.style === 'straight') {
+    const tread = Math.max(0.2, Math.min(st.treadDepth, st.length / Math.max(1, st.stepsCount)));
+    for (let i = 0; i < st.stepsCount; i++) {
+      const h = (i + 1) * riser;
+      const step = new THREE.Mesh(makeWorldBox(st.width, riser, tread + 0.025, tileM), stepMat);
+      step.position.set(st.width * 0.5, h - riser * 0.5, tread * 0.5 + i * tread);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+    const spanLen = Math.max(0.2, st.stepsCount * tread);
+    const pitch = Math.atan2(totalRise, spanLen);
+    for (const rx of [0.04, st.width - 0.04]) {
+      const rail = new THREE.Mesh(makeWorldBox(0.05, 0.05, Math.hypot(spanLen, totalRise), 1.5), railMat);
+      rail.position.set(rx, totalRise * 0.5 + railHeight, spanLen * 0.5);
+      rail.rotation.x = -pitch;
+      g.add(rail);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.022, railHeight * 0.78, spanLen), glassMat);
+      glass.position.set(rx, totalRise * 0.5 + railHeight * 0.42, spanLen * 0.5);
+      glass.rotation.x = -pitch;
+      g.add(glass);
+    }
+  } else if (st.style === 'l_shaped') {
+    const firstSteps = Math.floor(st.stepsCount * 0.5);
+    const remSteps = st.stepsCount - firstSteps;
+    const flightW = Math.max(0.75, Math.min(st.width * 0.48, st.length * 0.42));
+    const landingSize = flightW;
+    const tread1 = Math.max(0.2, (st.length - landingSize) / Math.max(1, firstSteps));
+    const tread2 = Math.max(0.2, (st.width - landingSize) / Math.max(1, remSteps));
 
-  const balustrade1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, spanLen), glassMat);
-  balustrade1.position.set(flightW + 0.04, midY * 0.5 + railHeight * 0.42, 0.25 + spanLen * 0.5);
-  balustrade1.rotation.x = -pitch;
-  g.add(balustrade1);
+    for (let i = 0; i < firstSteps; i++) {
+      const h = (i + 1) * riser;
+      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread1 + 0.02, tileM), stepMat);
+      step.position.set(flightW * 0.5, h - riser * 0.5, tread1 * 0.5 + i * tread1);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+    const midY = firstSteps * riser;
+    const landing = new THREE.Mesh(makeWorldBox(landingSize, 0.16, landingSize, tileM), stepMat);
+    landing.position.set(flightW * 0.5, midY - 0.08, st.length - landingSize * 0.5);
+    landing.castShadow = true;
+    landing.receiveShadow = true;
+    g.add(landing);
 
-  const handrail2 = new THREE.Mesh(makeWorldBox(0.055, 0.055, spanLen, 1.5), railMat);
-  handrail2.position.set(st.width - flightW - 0.04, midY * 1.5 + railHeight, st.length - 0.9 - spanLen * 0.5);
-  handrail2.rotation.x = pitch;
-  g.add(handrail2);
+    for (let i = 0; i < remSteps; i++) {
+      const h = midY + (i + 1) * riser;
+      const step = new THREE.Mesh(makeWorldBox(tread2 + 0.02, riser, flightW, tileM), stepMat);
+      step.position.set(flightW + tread2 * 0.5 + i * tread2, h - riser * 0.5, st.length - flightW * 0.5);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+    const span1 = Math.max(0.2, firstSteps * tread1);
+    const rail1 = new THREE.Mesh(makeWorldBox(0.05, 0.05, Math.hypot(span1, midY), 1.5), railMat);
+    rail1.position.set(flightW - 0.04, midY * 0.5 + railHeight, span1 * 0.5);
+    rail1.rotation.x = -Math.atan2(midY, span1);
+    g.add(rail1);
+
+    const span2 = Math.max(0.2, remSteps * tread2);
+    const rise2 = totalRise - midY;
+    const rail2 = new THREE.Mesh(makeWorldBox(Math.hypot(span2, rise2), 0.05, 0.05, 1.5), railMat);
+    rail2.position.set(flightW + span2 * 0.5, midY + rise2 * 0.5 + railHeight, st.length - flightW + 0.04);
+    rail2.rotation.z = Math.atan2(rise2, span2);
+    g.add(rail2);
+  } else {
+    // dog_leg or u_shaped (u_shaped uses wider open central well)
+    const halfSteps = Math.floor(st.stepsCount / 2);
+    const flightW = st.style === 'u_shaped' ? st.width * 0.36 : st.width * 0.44;
+    const tread = Math.max(0.2, Math.min(st.treadDepth, (st.length - 0.85) / Math.max(1, halfSteps)));
+
+    for (let i = 0; i < halfSteps; i++) {
+      const h = (i + 1) * riser;
+      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
+      step.position.set(flightW * 0.5, h - riser * 0.5, 0.25 + i * tread);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+
+    const midY = halfSteps * riser;
+    const landing = new THREE.Mesh(makeWorldBox(st.width, 0.16, 0.88, tileM), stepMat);
+    landing.position.set(st.width * 0.5, midY - 0.08, st.length - 0.44);
+    landing.castShadow = true;
+    landing.receiveShadow = true;
+    g.add(landing);
+
+    const remSteps = st.stepsCount - halfSteps;
+    for (let i = 0; i < remSteps; i++) {
+      const h = midY + (i + 1) * riser;
+      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
+      step.position.set(st.width - flightW * 0.5, h - riser * 0.5, st.length - 0.9 - i * tread);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      g.add(step);
+    }
+
+    const spanLen = Math.max(0.2, halfSteps * tread);
+    const pitch = Math.atan2(midY, spanLen);
+
+    const handrail1 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(spanLen, midY), 1.5), railMat);
+    handrail1.position.set(flightW + 0.04, midY * 0.5 + railHeight, 0.25 + spanLen * 0.5);
+    handrail1.rotation.x = -pitch;
+    g.add(handrail1);
+
+    const balustrade1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, spanLen), glassMat);
+    balustrade1.position.set(flightW + 0.04, midY * 0.5 + railHeight * 0.42, 0.25 + spanLen * 0.5);
+    balustrade1.rotation.x = -pitch;
+    g.add(balustrade1);
+
+    const handrail2 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(spanLen, midY), 1.5), railMat);
+    handrail2.position.set(st.width - flightW - 0.04, midY * 1.5 + railHeight, st.length - 0.9 - spanLen * 0.5);
+    handrail2.rotation.x = pitch;
+    g.add(handrail2);
+
+    const balustrade2 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, spanLen), glassMat);
+    balustrade2.position.set(st.width - flightW - 0.04, midY * 1.5 + railHeight * 0.42, st.length - 0.9 - spanLen * 0.5);
+    balustrade2.rotation.x = pitch;
+    g.add(balustrade2);
+  }
 
   g.position.set(st.position.x, 0, st.position.z);
   g.rotation.y = st.rotation;
@@ -323,21 +648,18 @@ function buildStaircaseAssembly(
 
 function buildBalconyRailing(
   room: Room,
+  floorRooms: Room[],
   building: CanonicalBuilding,
   customMaterials: MaterialSpec[],
   maxAnisotropy: number,
   isSoftwareGl: boolean,
 ): THREE.Group {
   const g = new THREE.Group();
-  const b = computeRoomBounds(room.boundary);
   const railH = 1.05;
   const style = building.exterior.railingStyle;
   const metalMat = getThreeMaterial(findMaterial('mat-metal-bronze', customMaterials), maxAnisotropy, isSoftwareGl);
   const glassMat = getThreeMaterial(findMaterial('mat-glass-clear', customMaterials), maxAnisotropy, isSoftwareGl);
   const wallMat = getThreeMaterial(findMaterial(building.exterior.facadeMaterialId, customMaterials), maxAnisotropy, isSoftwareGl);
-
-  const isRear = b.centerZ < building.footprint.depth * 0.25;
-  const outerZ = isRear ? b.minZ + 0.06 : b.maxZ - 0.06;
 
   const addSpan = (sx: number, sz: number, ex: number, ez: number) => {
     const len = Math.hypot(ex - sx, ez - sz);
@@ -395,9 +717,11 @@ function buildBalconyRailing(
     g.add(span);
   };
 
-  addSpan(b.minX + 0.05, outerZ, b.maxX - 0.05, outerZ);
-  addSpan(b.minX + 0.06, b.minZ + 0.05, b.minX + 0.06, b.maxZ - 0.05);
-  addSpan(b.maxX - 0.06, b.minZ + 0.05, b.maxX - 0.06, b.maxZ - 0.05);
+  // Only add railings on open exterior balcony edges (never blocking adjacent rooms or doors)
+  const openEdges = getOpenBalconyEdges(room, floorRooms);
+  openEdges.forEach((edge) => {
+    addSpan(edge.start.x, edge.start.z, edge.end.x, edge.end.z);
+  });
   return g;
 }
 
@@ -515,38 +839,167 @@ export function buildCanonicalBuildingScene(
   reveal.position.set(centerX, -0.22, centerZ);
   siteGroup.add(reveal);
 
-  // Front entry steps
+  // Resolve actual ground-floor main entrance position & outward direction (no hardcoded coordinates)
+  const groundFloor = building.floors.find((f) => f.level === 0) ?? building.floors[0];
+  let entryX = centerX;
+  let entryZ = maxZ;
+  let entryDirX = 0;
+  let entryDirZ = 1;
+  if (groundFloor) {
+    const extDoors = groundFloor.openings
+      .filter((op) => op.type === 'door' || op.type === 'gate' || op.type === 'sliding_door')
+      .map((op) => ({ op, wall: groundFloor.walls.find((w) => w.id === op.wallId) }))
+      .filter((x): x is { op: Opening; wall: Wall } => Boolean(x.wall && x.wall.isExternal));
+    const chosen =
+      extDoors.find((x) => x.op.isEntrance) ??
+      extDoors.find((x) => /\b(main|entry|entrance|front)\b/i.test(x.op.label ?? '')) ??
+      extDoors[0];
+    if (chosen) {
+      const ang = wallAngle(chosen.wall);
+      const len = wallLength(chosen.wall);
+      const off = Math.max(chosen.op.width * 0.5 + 0.05, Math.min(len - chosen.op.width * 0.5 - 0.05, chosen.op.offsetAlongWall));
+      entryX = chosen.wall.start.x + Math.cos(ang) * off;
+      entryZ = chosen.wall.start.z + Math.sin(ang) * off;
+      const sign = resolveExteriorNormalSign(chosen.wall, chosen.op, groundFloor.rooms);
+      entryDirX = -Math.sin(ang) * sign;
+      entryDirZ = Math.cos(ang) * sign;
+    }
+  }
+  const entryAngle = Math.atan2(entryDirX, entryDirZ);
+  const entryGroup = new THREE.Group();
+  entryGroup.position.set(entryX, 0, entryZ);
+  entryGroup.rotation.y = entryAngle;
+
+  // Entry steps anchored directly to the real main door
   for (let s = 0; s < 2; s++) {
-    const step = new THREE.Mesh(makeWorldBox(2.8, 0.1, 0.34, plinthTileM), plinthMat);
-    step.position.set(centerX + 0.8, -0.05 - s * 0.08, maxZ + 0.38 + s * 0.32);
+    const step = new THREE.Mesh(makeWorldBox(2.4, 0.1, 0.34, plinthTileM), plinthMat);
+    step.position.set(0, -0.05 - s * 0.08, 0.38 + s * 0.32);
     step.receiveShadow = true;
     step.castShadow = true;
-    siteGroup.add(step);
+    entryGroup.add(step);
   }
 
-  // Stone paved driveway & entry walkway
+  // Stone paved entry walkway aligned strictly to the real entrance door
+  const entrySide: 'north' | 'south' | 'east' | 'west' =
+    Math.abs(entryDirZ) >= Math.abs(entryDirX)
+      ? entryDirZ >= 0 ? 'south' : 'north'
+      : entryDirX >= 0 ? 'east' : 'west';
+
+  const wallMinX = centerX - plotW * 0.5 + 0.1;
+  const wallMaxX = centerX + plotW * 0.5 - 0.1;
+  const wallMinZ = centerZ + 1.1 - plotD * 0.5 + 0.1;
+  const wallMaxZ = centerZ + 1.1 + plotD * 0.5 - 0.1;
+
+  // Distance from entrance outward to compound wall on its facing side
+  const walkEndDist =
+    entrySide === 'south'
+      ? Math.max(2.2, wallMaxZ - entryZ)
+      : entrySide === 'north'
+        ? Math.max(2.2, entryZ - wallMinZ)
+        : entrySide === 'east'
+          ? Math.max(2.2, wallMaxX - entryX)
+          : Math.max(2.2, entryX - wallMinX);
+
+  const gateGaps: Record<'north' | 'south' | 'east' | 'west', Array<[number, number]>> = {
+    north: [],
+    south: [],
+    east: [],
+    west: [],
+  };
+  const walkwayRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+
   if (building.exterior.showDriveway) {
-    const drive = new THREE.Mesh(makeWorldBox(4.1, 0.06, 6.2, plinthTileM), plinthMat);
-    drive.position.set(minX + 1.9, -0.09, maxZ + 2.8);
-    drive.receiveShadow = true;
-    siteGroup.add(drive);
-
-    const walk = new THREE.Mesh(makeWorldBox(2.4, 0.06, 5.2, plinthTileM), plinthMat);
-    walk.position.set(centerX + 0.8, -0.09, maxZ + 2.8);
+    const walkLen = Math.max(1.8, walkEndDist - 0.6);
+    const walk = new THREE.Mesh(makeWorldBox(2.2, 0.06, walkLen, plinthTileM), plinthMat);
+    walk.position.set(0, -0.09, 0.5 + walkLen * 0.5);
     walk.receiveShadow = true;
-    siteGroup.add(walk);
-  }
+    entryGroup.add(walk);
 
-  // Boundary compound wall with bronze coping trim
+    // Reserve pedestrian gate gap aligned with the real entrance door
+    if (entrySide === 'south' || entrySide === 'north') {
+      gateGaps[entrySide].push([entryX - 1.25, entryX + 1.25]);
+      walkwayRects.push({
+        minX: entryX - 1.5,
+        maxX: entryX + 1.5,
+        minZ: entrySide === 'south' ? entryZ : entryZ - walkLen,
+        maxZ: entrySide === 'south' ? entryZ + walkLen : entryZ,
+      });
+    } else {
+      gateGaps[entrySide].push([entryZ - 1.25, entryZ + 1.25]);
+      walkwayRects.push({
+        minX: entrySide === 'east' ? entryX : entryX - walkLen,
+        maxX: entrySide === 'east' ? entryX + walkLen : entryX,
+        minZ: entryZ - 1.5,
+        maxZ: entryZ + 1.5,
+      });
+    }
+
+    // Anchor driveway strictly to an actual ground-floor parking/garage room (never against blank walls)
+    const parkingRoom = groundFloor?.rooms.find((r) => r.type === 'parking');
+    if (parkingRoom && parkingRoom.boundary.length >= 3) {
+      const pb = computeRoomBounds(parkingRoom.boundary);
+      // Determine parking bay's outward edge (farthest side from building center)
+      const dSouth = maxZ - pb.maxZ;
+      const dNorth = pb.minZ - minZ;
+      const dEast = maxX - pb.maxX;
+      const dWest = pb.minX - minX;
+      const minDist = Math.min(dSouth, dNorth, dEast, dWest);
+      const parkSide: 'north' | 'south' | 'east' | 'west' =
+        minDist === dSouth ? 'south' : minDist === dNorth ? 'north' : minDist === dEast ? 'east' : 'west';
+
+      if (parkSide === 'south' || parkSide === 'north') {
+        const driveW = Math.min(4.0, Math.max(2.6, pb.width - 0.1));
+        const edgeZ = parkSide === 'south' ? pb.maxZ : pb.minZ;
+        const targetZ = parkSide === 'south' ? wallMaxZ : wallMinZ;
+        const driveD = Math.max(2.0, Math.abs(targetZ - edgeZ));
+        const driveCZ = (edgeZ + targetZ) * 0.5;
+        const drive = new THREE.Mesh(makeWorldBox(driveW, 0.06, driveD, plinthTileM), plinthMat);
+        drive.position.set(pb.centerX, -0.09, driveCZ);
+        drive.receiveShadow = true;
+        siteGroup.add(drive);
+        gateGaps[parkSide].push([pb.centerX - driveW * 0.52, pb.centerX + driveW * 0.52]);
+        walkwayRects.push({
+          minX: pb.centerX - driveW * 0.55,
+          maxX: pb.centerX + driveW * 0.55,
+          minZ: Math.min(edgeZ, targetZ),
+          maxZ: Math.max(edgeZ, targetZ),
+        });
+      } else {
+        const driveD = Math.min(4.0, Math.max(2.6, pb.depth - 0.1));
+        const edgeX = parkSide === 'east' ? pb.maxX : pb.minX;
+        const targetX = parkSide === 'east' ? wallMaxX : wallMinX;
+        const driveW = Math.max(2.0, Math.abs(targetX - edgeX));
+        const driveCX = (edgeX + targetX) * 0.5;
+        const drive = new THREE.Mesh(makeWorldBox(driveW, 0.06, driveD, plinthTileM), plinthMat);
+        drive.position.set(driveCX, -0.09, pb.centerZ);
+        drive.receiveShadow = true;
+        siteGroup.add(drive);
+        gateGaps[parkSide].push([pb.centerZ - driveD * 0.52, pb.centerZ + driveD * 0.52]);
+        walkwayRects.push({
+          minX: Math.min(edgeX, targetX),
+          maxX: Math.max(edgeX, targetX),
+          minZ: pb.centerZ - driveD * 0.55,
+          maxZ: pb.centerZ + driveD * 0.55,
+        });
+      }
+    }
+  } else {
+    // Even without driveway, ensure gate opening matches main entrance walkway
+    if (entrySide === 'south' || entrySide === 'north') {
+      gateGaps[entrySide].push([entryX - 1.25, entryX + 1.25]);
+    } else {
+      gateGaps[entrySide].push([entryZ - 1.25, entryZ + 1.25]);
+    }
+  }
+  siteGroup.add(entryGroup);
+
+  // Boundary compound wall with bronze coping trim & gate openings aligned strictly to real entrance/parking
   if (building.exterior.showBoundaryWall) {
     const bwH = 1.45;
     const bwT = 0.2;
-    const wallMinX = centerX - plotW * 0.5 + 0.1;
-    const wallMaxX = centerX + plotW * 0.5 - 0.1;
-    const wallMinZ = centerZ + 1.1 - plotD * 0.5 + 0.1;
-    const wallMaxZ = centerZ + 1.1 + plotD * 0.5 - 0.1;
 
     const addBw = (cx: number, cz: number, w: number, d: number, mat = extFacadeMat, tileM = extTileM) => {
+      if (w < 0.15 || d < 0.15) return;
       const m = new THREE.Mesh(makeWorldBox(w, bwH, d, tileM), mat);
       m.position.set(cx, bwH * 0.5 - 0.16, cz);
       m.castShadow = true;
@@ -556,36 +1009,121 @@ export function buildCanonicalBuildingScene(
       cap.position.set(cx, bwH - 0.14, cz);
       siteGroup.add(cap);
     };
-    addBw(centerX, wallMinZ, plotW, bwT);
-    addBw(wallMinX, centerZ + 1.1, bwT, plotD);
-    addBw(wallMaxX, centerZ + 1.1, bwT, plotD);
-    addBw(wallMinX + 2.0, wallMaxZ, 4.0, bwT);
-    addBw(wallMaxX - 3.0, wallMaxZ, 6.0, bwT);
-    addBw(wallMinX + 4.1, wallMaxZ, 0.44, 0.44, plinthMat, plinthTileM);
-    addBw(wallMaxX - 6.1, wallMaxZ, 0.44, 0.44, plinthMat, plinthTileM);
+
+    const splitAxis = (minCoord: number, maxCoord: number, rawGaps: Array<[number, number]>): Array<[number, number]> => {
+      const merged: Array<[number, number]> = [];
+      const sorted = rawGaps
+        .map(([a, b]) => [Math.max(minCoord, Math.min(a, b)), Math.min(maxCoord, Math.max(a, b))] as [number, number])
+        .filter(([a, b]) => b - a > 0.2)
+        .sort((p, q) => p[0] - q[0]);
+      for (const g of sorted) {
+        if (merged.length === 0 || g[0] > merged[merged.length - 1][1] + 0.25) {
+          merged.push([...g]);
+        } else {
+          merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], g[1]);
+        }
+      }
+      const segs: Array<[number, number]> = [];
+      let cur = minCoord;
+      for (const [g0, g1] of merged) {
+        if (g0 - cur > 0.25) segs.push([cur, g0]);
+        cur = g1;
+      }
+      if (maxCoord - cur > 0.25) segs.push([cur, maxCoord]);
+      return segs;
+    };
+
+    const renderHorizontalBw = (side: 'north' | 'south', z: number) => {
+      const segs = splitAxis(wallMinX, wallMaxX, gateGaps[side]);
+      segs.forEach(([s0, s1]) => addBw((s0 + s1) * 0.5, z, s1 - s0, bwT));
+      if (gateGaps[side].length > 0) {
+        const pillars = new Set<number>();
+        segs.forEach(([s0, s1]) => {
+          if (s0 > wallMinX + 0.25) pillars.add(Number(s0.toFixed(2)));
+          if (s1 < wallMaxX - 0.25) pillars.add(Number(s1.toFixed(2)));
+        });
+        pillars.forEach((px) => addBw(px, z, 0.44, 0.44, plinthMat, plinthTileM));
+      }
+    };
+
+    const renderVerticalBw = (side: 'west' | 'east', x: number) => {
+      const segs = splitAxis(wallMinZ, wallMaxZ, gateGaps[side]);
+      segs.forEach(([s0, s1]) => addBw(x, (s0 + s1) * 0.5, bwT, s1 - s0));
+      if (gateGaps[side].length > 0) {
+        const pillars = new Set<number>();
+        segs.forEach(([s0, s1]) => {
+          if (s0 > wallMinZ + 0.25) pillars.add(Number(s0.toFixed(2)));
+          if (s1 < wallMaxZ - 0.25) pillars.add(Number(s1.toFixed(2)));
+        });
+        pillars.forEach((pz) => addBw(x, pz, 0.44, 0.44, plinthMat, plinthTileM));
+      }
+    };
+
+    renderHorizontalBw('north', wallMinZ);
+    renderHorizontalBw('south', wallMaxZ);
+    renderVerticalBw('west', wallMinX);
+    renderVerticalBw('east', wallMaxX);
   }
 
-  // Landscaping trees
+  // Landscaping trees placed strictly outside roof/parapet overhangs and clear of walkways/driveways
   if (building.exterior.showLandscaping && building.exterior.treeDensity !== 'none') {
+    const roofStylePre = building.exterior.roofStyle;
+    const roofOverhangPre = roofStylePre === 'cantilever_overhang' || roofStylePre === 'pergola_terrace' ? 1.05 : 0.45;
+    const clearMinX = minX - roofOverhangPre;
+    const clearMaxX = maxX + roofOverhangPre;
+    const clearMinZ = minZ - roofOverhangPre * 0.6;
+    const clearMaxZ = maxZ + roofOverhangPre * 0.6;
+
     const candidates = [
-      { x: minX - 2.6, z: maxZ - 1.2, h: 5.4 },
-      { x: maxX + 2.6, z: minZ + 2.0, h: 6.2 },
-      { x: minX - 2.4, z: minZ + 1.2, h: 4.8 },
-      { x: maxX + 2.5, z: maxZ - 2.2, h: 4.5 },
-      { x: maxX + 2.2, z: maxZ + 2.6, h: 3.6 },
-      { x: minX - 2.1, z: maxZ + 3.4, h: 4.2 },
+      { x: wallMinX + 1.5, z: wallMinZ + 1.5, h: 4.8 },
+      { x: wallMaxX - 1.5, z: wallMinZ + 1.5, h: 5.4 },
+      { x: wallMinX + 1.5, z: wallMaxZ - 1.8, h: 4.6 },
+      { x: wallMaxX - 1.5, z: wallMaxZ - 1.8, h: 4.4 },
+      { x: wallMinX + 1.4, z: centerZ, h: 4.2 },
+      { x: wallMaxX - 1.4, z: centerZ, h: 4.2 },
     ];
-    const count =
+    const desiredCount =
       building.exterior.treeDensity === 'minimal'
         ? 2
         : building.exterior.treeDensity === 'moderate'
           ? 4
           : candidates.length;
-    candidates.slice(0, count).forEach((t, idx) => {
-      const tree = buildArchitecturalTree(t.h, idx + 1, options.maxAnisotropy, options.isSoftwareGl);
+
+    let placedTrees = 0;
+    for (let idx = 0; idx < candidates.length && placedTrees < desiredCount; idx++) {
+      const t = candidates[idx];
+      const maxTreeH = t.h;
+      const estCanopyR = Math.max(0.85, maxTreeH * 0.25);
+      // Distance from tree trunk to building/roof overhang rectangle
+      const dxRect = Math.max(clearMinX - t.x, 0, t.x - clearMaxX);
+      const dzRect = Math.max(clearMinZ - t.z, 0, t.z - clearMaxZ);
+      const distToRoof = Math.hypot(dxRect, dzRect);
+      if (distToRoof < estCanopyR + 0.35) {
+        // Scale down modestly if side yard fits a smaller ornamental tree; skip if still colliding
+        const fitR = distToRoof - 0.35;
+        if (fitR < 0.85) continue;
+        const scaledH = Math.min(maxTreeH, fitR / 0.25);
+        const hitsPath = walkwayRects.some(
+          (wr) => t.x > wr.minX - fitR && t.x < wr.maxX + fitR && t.z > wr.minZ - fitR && t.z < wr.maxZ + fitR,
+        );
+        if (hitsPath) continue;
+        const tree = buildArchitecturalTree(scaledH, idx + 1, options.maxAnisotropy, options.isSoftwareGl);
+        tree.position.set(t.x, -0.12, t.z);
+        tree.userData = { kind: 'tree', canopyRadius: fitR, height: scaledH };
+        siteGroup.add(tree);
+        placedTrees++;
+        continue;
+      }
+      const hitsPath = walkwayRects.some(
+        (wr) => t.x > wr.minX - estCanopyR && t.x < wr.maxX + estCanopyR && t.z > wr.minZ - estCanopyR && t.z < wr.maxZ + estCanopyR,
+      );
+      if (hitsPath) continue;
+      const tree = buildArchitecturalTree(maxTreeH, idx + 1, options.maxAnisotropy, options.isSoftwareGl);
       tree.position.set(t.x, -0.12, t.z);
+      tree.userData = { kind: 'tree', canopyRadius: estCanopyR, height: maxTreeH };
       siteGroup.add(tree);
-    });
+      placedTrees++;
+    }
   }
 
   // Outdoor warm bollard lights along walkway
@@ -600,19 +1138,19 @@ export function buildCanonicalBuildingScene(
           roughness: 0.3,
         }),
     );
-    const bollardPositions = [
-      { x: minX + 4.1, z: maxZ + 1.6 },
-      { x: maxX - 1.2, z: maxZ + 1.6 },
-      { x: minX + 4.1, z: maxZ + 4.0 },
-      { x: maxX - 1.2, z: maxZ + 4.0 },
+    const bollardOffsets = [
+      { lx: -1.35, lz: 1.5 },
+      { lx: 1.35, lz: 1.5 },
+      { lx: -1.35, lz: 3.8 },
+      { lx: 1.35, lz: 3.8 },
     ];
-    bollardPositions.forEach((p) => {
+    bollardOffsets.forEach((p) => {
       const post = new THREE.Mesh(makeWorldBox(0.11, 0.58, 0.11, 1.2), bronzeMat);
-      post.position.set(p.x, 0.2, p.z);
-      siteGroup.add(post);
+      post.position.set(p.lx, 0.2, p.lz);
+      entryGroup.add(post);
       const lens = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.09), bollardGlow);
-      lens.position.set(p.x, 0.44, p.z);
-      siteGroup.add(lens);
+      lens.position.set(p.lx, 0.44, p.lz);
+      entryGroup.add(lens);
     });
   }
 
@@ -630,9 +1168,10 @@ export function buildCanonicalBuildingScene(
     const explodeOffset = floorIdx * options.explodedAmount * 2.8;
     fGroup.position.y = floor.elevation + explodeOffset;
 
-    const lowerFloorHasStair = floorIdx > 0 && building.floors[floorIdx - 1].staircases.length > 0;
+    const lowerFloorStairs = floorIdx > 0 ? building.floors[floorIdx - 1].staircases : [];
+    const lowerFloorHasStair = lowerFloorStairs.length > 0;
 
-    // Exact polygon room floor slabs with world-space UVs (zero L-shape overlap!)
+    // Exact polygon room floor slabs with automatic stairwell void cutouts from lower floor
     floor.rooms.forEach((room) => {
       if (room.boundary.length < 3) return;
       const b = computeRoomBounds(room.boundary);
@@ -642,21 +1181,40 @@ export function buildCanonicalBuildingScene(
       const mat = getThreeMaterial(matSpec, options.maxAnisotropy, options.isSoftwareGl);
       const tileM = getMaterialTileMeters(matSpec);
 
-      // Leave upper-floor stairwell bay open so lower stairs rise visibly through the cutout
       if (room.type === 'staircase' && lowerFloorHasStair) {
-        // Build slim perimeter collar curb around stairwell opening
-        const edgeRim = new THREE.Mesh(makeWorldBox(b.width, 0.08, 0.28, tileM), concreteMat);
-        edgeRim.position.set(b.centerX, -0.04, b.minZ + 0.14);
+        // Leave upper-floor stairwell bay physically open so lower stairs rise visibly through the cutout
+        const stairBayGroup = new THREE.Group();
+        stairBayGroup.name = `StairVoid_${room.name.replace(/[^a-zA-Z0-9]+/g, '_')}_${room.id}`;
+        stairBayGroup.userData = {
+          kind: 'room',
+          roomId: room.id,
+          floorId: floor.id,
+          label: room.name,
+          isStairVoid: true,
+        };
+        const edgeRim = new THREE.Mesh(makeWorldBox(b.width, 0.08, 0.24, tileM), concreteMat);
+        edgeRim.position.set(b.centerX, -0.04, b.minZ + 0.12);
         edgeRim.receiveShadow = true;
-        fGroup.add(edgeRim);
+        edgeRim.userData = { kind: 'stair_rim', roomId: room.id };
+        stairBayGroup.add(edgeRim);
 
-        // Glass safety guard along open landing west edge
+        // Glass safety guard along open walkable side derived from room bounds
         const glassMat = getThreeMaterial(findMaterial('mat-glass-clear', customMaterials), options.maxAnisotropy, options.isSoftwareGl);
-        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.92, b.depth * 0.48), glassMat);
+        const guard = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.92, Math.max(0.6, b.depth * 0.48)), glassMat);
         guard.position.set(b.minX + 0.06, 0.46, b.maxZ - b.depth * 0.26);
-        fGroup.add(guard);
+        guard.userData = { kind: 'stair_guard', roomId: room.id };
+        stairBayGroup.add(guard);
+        fGroup.add(stairBayGroup);
       } else {
-        const slabGeo = buildPolygonSlabGeometry(room.boundary, floor.slabThickness, tileM);
+        // Automatically cut out any lower-floor staircase footprint overlapping this upper-floor slab
+        const stairHoles: Point2D[][] = [];
+        if (lowerFloorHasStair) {
+          for (const lst of lowerFloorStairs) {
+            const hole = clipStairHoleToPolygon(lst, room.boundary);
+            if (hole) stairHoles.push(hole);
+          }
+        }
+        const slabGeo = buildPolygonSlabGeometry(room.boundary, floor.slabThickness, tileM, stairHoles);
         const slab = new THREE.Mesh(slabGeo, mat);
         slab.name = `RoomSlab_${room.name.replace(/[^a-zA-Z0-9]+/g, '_')}_${room.id}`;
         slab.receiveShadow = true;
@@ -677,7 +1235,16 @@ export function buildCanonicalBuildingScene(
       }
 
       if (room.type === 'balcony') {
-        fGroup.add(buildBalconyRailing(room, building, customMaterials, options.maxAnisotropy, options.isSoftwareGl));
+        fGroup.add(
+          buildBalconyRailing(
+            room,
+            floor.rooms,
+            building,
+            customMaterials,
+            options.maxAnisotropy,
+            options.isSoftwareGl,
+          ),
+        );
       }
 
       if (
@@ -722,12 +1289,17 @@ export function buildCanonicalBuildingScene(
         : getThreeMaterial(wallSpec, options.maxAnisotropy, options.isSoftwareGl);
       const wallTileM = getMaterialTileMeters(wallSpec);
 
+      const { startExt, endExt } = computeWallEndpointExtensions(wall, floor.walls);
       const segments = computeWallSegments(wall, floor.openings);
       segments.forEach((seg) => {
-        const segLen = seg.endOffset - seg.startOffset;
+        const extraStart = seg.startOffset <= 0.02 ? startExt : 0;
+        const extraEnd = seg.endOffset >= len - 0.02 ? endExt : 0;
+        const sOff = seg.startOffset - extraStart;
+        const eOff = seg.endOffset + extraEnd;
+        const segLen = eOff - sOff;
         const segH = seg.topY - seg.bottomY;
         if (segLen <= 0.01 || segH <= 0.01) return;
-        const mid = (seg.startOffset + seg.endOffset) * 0.5;
+        const mid = (sOff + eOff) * 0.5;
         const mesh = new THREE.Mesh(
           makeWorldBox(segLen, segH, wall.thickness, wallTileM),
           wallMat,
@@ -762,10 +1334,27 @@ export function buildCanonicalBuildingScene(
       }
     });
 
-    // Openings with chajja sunshades, sills, frames & entry canopy
+    // Openings with chajja sunshades, sills, frames & entry canopy (suppressed if already under a slab/verandah)
+    const upperFloor = building.floors[floorIdx + 1];
     floor.openings.forEach((op) => {
       const parentWall = floor.walls.find((w) => w.id === op.wallId);
       if (!parentWall) return;
+      let isCoveredOutside = false;
+      if (parentWall.isExternal && (op.type === 'door' || op.type === 'gate')) {
+        const ang = wallAngle(parentWall);
+        const wLen = wallLength(parentWall);
+        const clampedOff = Math.max(op.width * 0.5 + 0.05, Math.min(wLen - op.width * 0.5 - 0.05, op.offsetAlongWall));
+        const sign = resolveExteriorNormalSign(parentWall, op, floor.rooms);
+        const outPt = {
+          x: parentWall.start.x + Math.cos(ang) * clampedOff - Math.sin(ang) * sign * 0.55,
+          z: parentWall.start.z + Math.sin(ang) * clampedOff + Math.cos(ang) * sign * 0.55,
+        };
+        const underUpperSlab = Boolean(upperFloor?.rooms.some((r) => isPointInPolygon(outPt, r.boundary)));
+        const intoCoveredRoom = floor.rooms.some(
+          (r) => (r.type === 'verandah' || r.type === 'parking') && isPointInPolygon(outPt, r.boundary),
+        );
+        isCoveredOutside = underUpperSlab || intoCoveredRoom;
+      }
       const opGroup = buildOpeningAssembly(
         op,
         parentWall,
@@ -773,6 +1362,8 @@ export function buildCanonicalBuildingScene(
         building.exterior.windowStyle,
         options.maxAnisotropy,
         options.isSoftwareGl,
+        floor.rooms,
+        isCoveredOutside,
       );
       opGroup.name = `Opening_${op.type}_${op.id}`;
       fGroup.add(opGroup);
@@ -794,29 +1385,88 @@ export function buildCanonicalBuildingScene(
       fGroup.add(mesh);
     });
 
-    // Architectural teak louver accent screens & wall sconces on upper front elevation
-    if (building.exterior.showLouvers && floorIdx === 1) {
-      const louverXPositions = [minX + 0.35, minX + 0.52, minX + 0.69, maxX - 0.69, maxX - 0.52, maxX - 0.35];
-      louverXPositions.forEach((lx) => {
-        const fin = new THREE.Mesh(makeWorldBox(0.06, floor.height, 0.24, accentTileM), accentCladMat);
-        fin.position.set(lx, floor.height * 0.5, maxZ - 0.08);
-        fin.castShadow = true;
-        fGroup.add(fin);
+    // Helper to avoid placing decorative louvers or sconces over doors/windows
+    const frontWallBlocks = (x: number, z: number): boolean =>
+      floor.openings.some((op) => {
+        const w = floor.walls.find((wl) => wl.id === op.wallId);
+        if (!w || !w.isExternal) return false;
+        const ang = wallAngle(w);
+        const cx = w.start.x + Math.cos(ang) * op.offsetAlongWall;
+        const cz = w.start.z + Math.sin(ang) * op.offsetAlongWall;
+        return Math.abs(x - cx) < op.width * 0.65 + 0.12 && Math.abs(z - cz) < 0.85;
       });
+
+    // Architectural teak louver accent screens anchored to the frontmost enclosed exterior wall (never balconies)
+    if (building.exterior.showLouvers && floorIdx === 1) {
+      const frontEnclosedWalls = floor.walls.filter((w) => {
+        if (!w.isExternal || wallLength(w) < 1.0) return false;
+        const ang = wallAngle(w);
+        if (Math.abs(Math.sin(ang)) > 0.35) return false; // horizontal facade wall only
+        const mx = (w.start.x + w.end.x) * 0.5;
+        const mz = (w.start.z + w.end.z) * 0.5;
+        // Must touch an enclosed room on its interior side (not just open balcony/verandah)
+        const probeN = { x: mx, z: mz - 0.45 };
+        return floor.rooms.some((r) => r.type !== 'balcony' && r.type !== 'verandah' && isPointInPolygon(probeN, r.boundary));
+      });
+      const targetZ = frontEnclosedWalls.length > 0
+        ? Math.max(...frontEnclosedWalls.map((w) => (w.start.z + w.end.z) * 0.5))
+        : null;
+      if (targetZ !== null) {
+        const louverWalls = frontEnclosedWalls.filter((w) => Math.abs((w.start.z + w.end.z) * 0.5 - targetZ) < 0.25);
+        for (const lw of louverWalls) {
+          const wMinX = Math.min(lw.start.x, lw.end.x);
+          const wMaxX = Math.max(lw.start.x, lw.end.x);
+          const candidates = [wMinX + 0.22, wMinX + 0.38, wMaxX - 0.38, wMaxX - 0.22];
+          for (const lx of candidates) {
+            if (lx <= wMinX + 0.1 || lx >= wMaxX - 0.1) continue;
+            if (frontWallBlocks(lx, targetZ)) continue;
+            const fin = new THREE.Mesh(makeWorldBox(0.06, floor.height, 0.18, accentTileM), accentCladMat);
+            fin.position.set(lx, floor.height * 0.5, targetZ + lw.thickness * 0.5 + 0.05);
+            fin.castShadow = true;
+            fGroup.add(fin);
+          }
+        }
+      }
     }
 
+    // Snap exterior wall sconces directly onto actual solid ground-floor exterior wall segments
     if (building.exterior.showOutdoorLighting && floorIdx === 0) {
       const sconceGlow = getSharedMaterial(
         'facade-sconce-glow',
         () => new THREE.MeshStandardMaterial({ color: '#ffe8bf', emissive: '#f5b855', emissiveIntensity: 1.5 }),
       );
-      for (const sx of [minX + 0.0, minX + 3.6, maxX - 0.0]) {
-        const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.28, 0.1), bronzeMat);
-        body.position.set(sx, 2.05, maxZ + 0.18);
-        fGroup.add(body);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.08), sconceGlow);
-        cap.position.set(sx, 1.9, maxZ + 0.18);
-        fGroup.add(cap);
+      const placedSconces: Point2D[] = [];
+      for (const w of floor.walls) {
+        if (!w.isExternal) continue;
+        const wLen = wallLength(w);
+        if (wLen < 2.2) continue;
+        const ang = wallAngle(w);
+        const ux = Math.cos(ang);
+        const uz = Math.sin(ang);
+        const sign = resolveExteriorNormalSign(w, { offsetAlongWall: wLen * 0.5, width: 0.2 }, floor.rooms);
+        const nx = -uz * sign;
+        const nz = ux * sign;
+        const wallOps = floor.openings.filter((o) => o.wallId === w.id);
+        for (const frac of [0.22, 0.78]) {
+          const dist = wLen * frac;
+          if (wallOps.some((o) => Math.abs(dist - o.offsetAlongWall) < o.width * 0.5 + 0.45)) continue;
+          const sx = w.start.x + ux * dist + nx * (w.thickness * 0.5 + 0.06);
+          const sz = w.start.z + uz * dist + nz * (w.thickness * 0.5 + 0.06);
+          if (placedSconces.some((p) => Math.hypot(p.x - sx, p.z - sz) < 2.4)) continue;
+          // Skip sconces inside an enclosed/covered room pocket
+          if (floor.rooms.some((r) => isPointInPolygon({ x: sx + nx * 0.15, z: sz + nz * 0.15 }, r.boundary))) continue;
+          const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.26, 0.1), bronzeMat);
+          body.position.set(sx, 2.05, sz);
+          body.rotation.y = -ang;
+          fGroup.add(body);
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.08), sconceGlow);
+          cap.position.set(sx, 1.9, sz);
+          cap.rotation.y = -ang;
+          fGroup.add(cap);
+          placedSconces.push({ x: sx, z: sz });
+          if (placedSconces.length >= 6) break;
+        }
+        if (placedSconces.length >= 6) break;
       }
     }
 
@@ -836,17 +1486,54 @@ export function buildCanonicalBuildingScene(
       }
     });
 
-    // Horizontal architectural cornice & slab fascia separating floors
-    if (floorIdx > 0) {
-      const fascia = new THREE.Mesh(makeWorldBox(fpW + 0.62, 0.24, fpD - 0.85, concreteTileM), concreteMat);
-      fascia.position.set(centerX, -0.1, centerZ);
-      fascia.castShadow = true;
-      fascia.receiveShadow = true;
-      fGroup.add(fascia);
-
-      const trim = new THREE.Mesh(makeWorldBox(fpW + 0.66, 0.04, fpD - 0.81, 1.5), bronzeMat);
-      trim.position.set(centerX, -0.22, centerZ);
-      fGroup.add(trim);
+    // Hollow perimeter cornice & slab fascia beams around upper-floor union bounds (keeps stairwell voids physically open!)
+    if (floorIdx > 0 && floor.rooms.length > 0) {
+      let uMinX = Infinity;
+      let uMaxX = -Infinity;
+      let uMinZ = Infinity;
+      let uMaxZ = -Infinity;
+      floor.rooms.forEach((r) =>
+        r.boundary.forEach((p) => {
+          uMinX = Math.min(uMinX, p.x);
+          uMaxX = Math.max(uMaxX, p.x);
+          uMinZ = Math.min(uMinZ, p.z);
+          uMaxZ = Math.max(uMaxZ, p.z);
+        }),
+      );
+      if (Number.isFinite(uMinX)) {
+        const uw = uMaxX - uMinX + 0.34;
+        const ud = uMaxZ - uMinZ + 0.34;
+        const ucx = (uMinX + uMaxX) * 0.5;
+        const ucz = (uMinZ + uMaxZ) * 0.5;
+        const beamW = 0.24;
+        const addFasciaRing = (w: number, d: number, h: number, y: number, trimMat: THREE.Material, tileM: number, tag: string) => {
+          const zBand = makeWorldBox(w, h, beamW, tileM);
+          const north = new THREE.Mesh(zBand, trimMat);
+          north.position.set(ucx, y, ucz - d * 0.5 + beamW * 0.5);
+          north.castShadow = true;
+          north.receiveShadow = true;
+          north.userData = { kind: tag, floorId: floor.id };
+          const south = new THREE.Mesh(makeWorldBox(w, h, beamW, tileM), trimMat);
+          south.position.set(ucx, y, ucz + d * 0.5 - beamW * 0.5);
+          south.castShadow = true;
+          south.receiveShadow = true;
+          south.userData = { kind: tag, floorId: floor.id };
+          const sideLen = Math.max(0.1, d - beamW * 2);
+          const west = new THREE.Mesh(makeWorldBox(beamW, h, sideLen, tileM), trimMat);
+          west.position.set(ucx - w * 0.5 + beamW * 0.5, y, ucz);
+          west.castShadow = true;
+          west.receiveShadow = true;
+          west.userData = { kind: tag, floorId: floor.id };
+          const east = new THREE.Mesh(makeWorldBox(beamW, h, sideLen, tileM), trimMat);
+          east.position.set(ucx + w * 0.5 - beamW * 0.5, y, ucz);
+          east.castShadow = true;
+          east.receiveShadow = true;
+          east.userData = { kind: tag, floorId: floor.id };
+          fGroup.add(north, south, west, east);
+        };
+        addFasciaRing(uw, ud, 0.22, -0.11, concreteMat, concreteTileM, 'fascia');
+        addFasciaRing(uw + 0.04, ud + 0.04, 0.04, -0.22, bronzeMat, 1.5, 'fascia_trim');
+      }
     }
 
     // Furniture (sculpted built-in + custom GLB/GLTF swap support)
@@ -858,6 +1545,7 @@ export function buildCanonicalBuildingScene(
           options.maxAnisotropy,
           options.isSoftwareGl,
           options.onAsyncAssetReady,
+          options.onAssetError,
         );
         fGroup.add(fMesh);
         interactables.push(fMesh);
@@ -888,13 +1576,37 @@ export function buildCanonicalBuildingScene(
   roofGroup.visible =
     options.showRoof && (!options.visibleFloorIds || options.visibleFloorIds.length === building.floors.length);
 
+  // Derive roof footprint from the top floor's actual room union bounds (never oversized all-floor AABB)
+  let rMinX = Infinity;
+  let rMaxX = -Infinity;
+  let rMinZ = Infinity;
+  let rMaxZ = -Infinity;
+  topFloor?.rooms.forEach((r) => {
+    r.boundary.forEach((p) => {
+      rMinX = Math.min(rMinX, p.x);
+      rMaxX = Math.max(rMaxX, p.x);
+      rMinZ = Math.min(rMinZ, p.z);
+      rMaxZ = Math.max(rMaxZ, p.z);
+    });
+  });
+  if (!Number.isFinite(rMinX)) {
+    rMinX = minX;
+    rMaxX = maxX;
+    rMinZ = minZ;
+    rMaxZ = maxZ;
+  }
+  const rW = Math.max(1, rMaxX - rMinX);
+  const rD = Math.max(1, rMaxZ - rMinZ);
+  const rCenterX = (rMinX + rMaxX) * 0.5;
+  const rCenterZ = (rMinZ + rMaxZ) * 0.5;
+
   const roofStyle = building.exterior.roofStyle;
-  const overhang = roofStyle === 'cantilever_overhang' || roofStyle === 'pergola_terrace' ? 1.05 : 0.45;
+  const overhang = roofStyle === 'cantilever_overhang' || roofStyle === 'pergola_terrace' ? 0.95 : 0.42;
   const roofSlab = new THREE.Mesh(
-    makeWorldBox(fpW + overhang * 2, 0.28, fpD + overhang * 1.15, concreteTileM),
+    makeWorldBox(rW + overhang * 2, 0.28, rD + overhang * 1.15, concreteTileM),
     concreteMat,
   );
-  roofSlab.position.set(centerX, 0.14, centerZ);
+  roofSlab.position.set(rCenterX, 0.14, rCenterZ);
   roofSlab.castShadow = true;
   roofSlab.receiveShadow = true;
   roofGroup.add(roofSlab);
@@ -902,54 +1614,90 @@ export function buildCanonicalBuildingScene(
   if (roofStyle === 'flat_parapet' || roofStyle === 'cantilever_overhang') {
     const pH = 0.82;
     const pT = 0.2;
-    const rw = fpW + overhang * 2;
-    const rd = fpD + overhang * 1.15;
+    const rw = rW + overhang * 2;
+    const rd = rD + overhang * 1.15;
     const pN = new THREE.Mesh(makeWorldBox(rw, pH, pT, extTileM), extFacadeMat);
-    pN.position.set(centerX, 0.28 + pH * 0.5, centerZ - rd * 0.5 + pT * 0.5);
+    pN.position.set(rCenterX, 0.28 + pH * 0.5, rCenterZ - rd * 0.5 + pT * 0.5);
     const pS = pN.clone();
-    pS.position.z = centerZ + rd * 0.5 - pT * 0.5;
+    pS.position.z = rCenterZ + rd * 0.5 - pT * 0.5;
     const pW = new THREE.Mesh(makeWorldBox(pT, pH, rd, extTileM), extFacadeMat);
-    pW.position.set(centerX - rw * 0.5 + pT * 0.5, 0.28 + pH * 0.5, centerZ);
+    pW.position.set(rCenterX - rw * 0.5 + pT * 0.5, 0.28 + pH * 0.5, rCenterZ);
     const pE = pW.clone();
-    pE.position.x = centerX + rw * 0.5 - pT * 0.5;
+    pE.position.x = rCenterX + rw * 0.5 - pT * 0.5;
     roofGroup.add(pN, pS, pW, pE);
 
     const cN = new THREE.Mesh(makeWorldBox(rw + 0.08, 0.065, pT + 0.08, 1.5), bronzeMat);
-    cN.position.set(centerX, 0.28 + pH + 0.03, centerZ - rd * 0.5 + pT * 0.5);
+    cN.position.set(rCenterX, 0.28 + pH + 0.03, rCenterZ - rd * 0.5 + pT * 0.5);
     const cS = cN.clone();
-    cS.position.z = centerZ + rd * 0.5 - pT * 0.5;
+    cS.position.z = rCenterZ + rd * 0.5 - pT * 0.5;
     const cW = new THREE.Mesh(makeWorldBox(pT + 0.08, 0.065, rd + 0.08, 1.5), bronzeMat);
-    cW.position.set(centerX - rw * 0.5 + pT * 0.5, 0.28 + pH + 0.03, centerZ);
+    cW.position.set(rCenterX - rw * 0.5 + pT * 0.5, 0.28 + pH + 0.03, rCenterZ);
     const cE = cW.clone();
-    cE.position.x = centerX + rw * 0.5 - pT * 0.5;
+    cE.position.x = rCenterX + rw * 0.5 - pT * 0.5;
     roofGroup.add(cN, cS, cW, cE);
 
-    const deck = new THREE.Mesh(makeWorldBox(fpW * 0.52, 0.04, fpD * 0.44, accentTileM), accentCladMat);
-    deck.position.set(minX + fpW * 0.3, 0.3, maxZ - fpD * 0.28);
-    deck.receiveShadow = true;
-    roofGroup.add(deck);
-
     const stairCore = topFloor?.staircases[0];
+
+    // Only render decorative terrace deck when roof fits comfortably with >= 0.9m inner parapet clearance
+    const innerW = rw - pT * 2;
+    const innerD = rd - pT * 2;
+    if (innerW >= 6.8 && innerD >= 6.8) {
+      const deckW = Math.min(rW * 0.48, innerW - 2.2);
+      const deckD = Math.min(rD * 0.42, innerD - 2.2);
+      const deckX = rMinX + Math.max(0.9, pT + 0.85) + deckW * 0.5 - overhang * 0.35;
+      const deckZ = rMaxZ - Math.max(0.9, pT + 0.85) - deckD * 0.5 + overhang * 0.2;
+      const clampedDeckX = Math.max(
+        rCenterX - innerW * 0.5 + 0.9 + deckW * 0.5,
+        Math.min(rCenterX + innerW * 0.5 - 0.9 - deckW * 0.5, deckX),
+      );
+      const clampedDeckZ = Math.max(
+        rCenterZ - innerD * 0.5 + 0.9 + deckD * 0.5,
+        Math.min(rCenterZ + innerD * 0.5 - 0.9 - deckD * 0.5, deckZ),
+      );
+      let hitsMumty = false;
+      if (stairCore) {
+        const sb = getStairWorldBounds(stairCore);
+        hitsMumty =
+          clampedDeckX + deckW * 0.5 > sb.minX - 0.45 &&
+          clampedDeckX - deckW * 0.5 < sb.maxX + 0.45 &&
+          clampedDeckZ + deckD * 0.5 > sb.minZ - 0.45 &&
+          clampedDeckZ - deckD * 0.5 < sb.maxZ + 0.45;
+      }
+      if (!hitsMumty) {
+        const deck = new THREE.Mesh(makeWorldBox(deckW, 0.04, deckD, accentTileM), accentCladMat);
+        deck.position.set(clampedDeckX, 0.3, clampedDeckZ);
+        deck.receiveShadow = true;
+        deck.name = 'roof-terrace-deck';
+        roofGroup.add(deck);
+      }
+    }
+
     if (stairCore) {
-      const mx = stairCore.position.x + stairCore.width * 0.5;
-      const mz = stairCore.position.z + stairCore.length * 0.5;
+      const sb = getStairWorldBounds(stairCore);
+      const mx = (sb.minX + sb.maxX) * 0.5;
+      const mz = (sb.minZ + sb.maxZ) * 0.5;
       const mw = stairCore.width + 0.28;
       const md = stairCore.length + 0.28;
       const mh = 2.35;
+      const mumtyGroup = new THREE.Group();
+      mumtyGroup.name = 'roof-stair-mumty';
+      mumtyGroup.position.set(mx, 0.28, mz);
+      mumtyGroup.rotation.y = stairCore.rotation;
+
       const mumtyBody = new THREE.Mesh(makeWorldBox(mw, mh, md, extTileM), extFacadeMat);
-      mumtyBody.position.set(mx, 0.28 + mh * 0.5, mz);
+      mumtyBody.position.set(0, mh * 0.5, 0);
       mumtyBody.castShadow = true;
       mumtyBody.receiveShadow = true;
-      roofGroup.add(mumtyBody);
+      mumtyGroup.add(mumtyBody);
 
       const mumtyCap = new THREE.Mesh(makeWorldBox(mw + 0.55, 0.16, md + 0.55, concreteTileM), concreteMat);
-      mumtyCap.position.set(mx, 0.28 + mh + 0.08, mz);
+      mumtyCap.position.set(0, mh + 0.08, 0);
       mumtyCap.castShadow = true;
-      roofGroup.add(mumtyCap);
+      mumtyGroup.add(mumtyCap);
 
       const mumtyBand = new THREE.Mesh(makeWorldBox(mw + 0.04, 0.32, md + 0.04, accentTileM), accentCladMat);
-      mumtyBand.position.set(mx, 0.28 + mh - 0.16, mz);
-      roofGroup.add(mumtyBand);
+      mumtyBand.position.set(0, mh - 0.16, 0);
+      mumtyGroup.add(mumtyBand);
 
       const glassSlot = getThreeMaterial(
         findMaterial('mat-glass-clear', customMaterials),
@@ -957,25 +1705,26 @@ export function buildCanonicalBuildingScene(
         options.isSoftwareGl,
       );
       const stairWinFrame = new THREE.Mesh(makeWorldBox(0.92, 1.5, 0.1, 1.5), bronzeMat);
-      stairWinFrame.position.set(mx, 0.28 + 1.15, mz + md * 0.5 + 0.01);
-      const stairWinGlass = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.34, 0.12), glassSlot);
-      stairWinGlass.position.set(mx, 0.28 + 1.15, mz + md * 0.5 + 0.01);
-      roofGroup.add(stairWinFrame, stairWinGlass);
+      stairWinFrame.position.set(0, 1.15, md * 0.5 + 0.02);
+      const stairWinGlass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 1.36, 0.036), glassSlot);
+      stairWinGlass.position.set(0, 1.15, md * 0.5 + 0.04);
+      mumtyGroup.add(stairWinFrame, stairWinGlass);
+      roofGroup.add(mumtyGroup);
     }
   } else if (roofStyle === 'pergola_terrace') {
     const beamCount = 9;
-    const spanW = fpW + 1.4;
+    const spanW = rW + 1.2;
     for (let i = 0; i < beamCount; i++) {
-      const bx = centerX - spanW * 0.46 + (i / (beamCount - 1)) * (spanW * 0.92);
-      const beam = new THREE.Mesh(makeWorldBox(0.14, 0.26, fpD * 0.42, accentTileM), accentCladMat);
-      beam.position.set(bx, 0.42, maxZ - 1.1);
+      const bx = rCenterX - spanW * 0.46 + (i / (beamCount - 1)) * (spanW * 0.92);
+      const beam = new THREE.Mesh(makeWorldBox(0.14, 0.26, rD * 0.42, accentTileM), accentCladMat);
+      beam.position.set(bx, 0.42, rMaxZ - 1.1);
       beam.castShadow = true;
       roofGroup.add(beam);
     }
   } else if (roofStyle === 'sloped_hip') {
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(fpW, fpD) * 0.78, 2.6, 4), accentCladMat);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(Math.max(rW, rD) * 0.78, 2.6, 4), accentCladMat);
     cone.rotation.y = Math.PI / 4;
-    cone.position.set(centerX, 1.55, centerZ);
+    cone.position.set(rCenterX, 1.55, rCenterZ);
     cone.castShadow = true;
     roofGroup.add(cone);
   }

@@ -114,6 +114,7 @@ export interface Room {
     width: number;
     depth: number;
   };
+  dimensionsEstimated?: boolean;
   height: number;
   connectedRooms: string[];
   wallIds?: string[];
@@ -154,6 +155,10 @@ export interface Opening {
   sillHeight: number;
   direction: SwingDirection;
   frameMaterialId?: string;
+  isEntrance?: boolean;
+  connectsRooms?: string[];
+  reviewRequired?: boolean;
+  reviewReason?: string;
   confidence: number;
   source: ProvenanceSource;
   label?: string;
@@ -170,7 +175,7 @@ export interface Staircase {
   riserHeight: number;
   treadDepth: number;
   stepsCount: number;
-  style: 'dog_leg' | 'straight' | 'l_shaped';
+  style: 'dog_leg' | 'straight' | 'l_shaped' | 'u_shaped';
   materialId: string;
   railingMaterialId: string;
   confidence: number;
@@ -254,7 +259,9 @@ export type ValidationCategory =
   | 'staircase_alignment'
   | 'footprint'
   | 'structural'
-  | 'furniture';
+  | 'furniture'
+  | 'dimensions'
+  | 'circulation';
 
 export interface ValidationIssue {
   id: string;
@@ -265,6 +272,22 @@ export interface ValidationIssue {
   entityLabel?: string;
   message: string;
   suggestion: string;
+  roomId?: string;
+  suggestedWallId?: string;
+  suggestedWallLength?: number;
+  neighborRoomId?: string;
+  neighborRoomName?: string;
+  openingSource?: ProvenanceSource;
+  dimensionsEstimated?: boolean;
+  code?: string;
+}
+
+export interface RoomConnectivitySummary {
+  entranceOpeningIds: string[];
+  reachableRoomIds: string[];
+  unreachableRoomIds: string[];
+  reviewDoorIds: string[];
+  estimatedRoomIds?: string[];
 }
 
 export interface ArchitecturalValidationReport {
@@ -274,6 +297,7 @@ export interface ArchitecturalValidationReport {
   warningCount: number;
   infoCount: number;
   isValid: boolean;
+  connectivity?: RoomConnectivitySummary;
 }
 
 export interface Floor {
@@ -361,12 +385,29 @@ export interface BuildingRevisionRecord {
   validationWarnings: number;
 }
 
+export interface UnplacedOpeningWarning {
+  floorId: string;
+  roomName: string;
+  connectsToRoom?: string;
+  type: OpeningType;
+  side: 'north' | 'south' | 'east' | 'west';
+  width: number;
+  reason: string;
+  source: ProvenanceSource;
+  confidence: number;
+}
+
 export interface CanonicalBuilding {
   id: string;
   revision?: number;
   revisionId?: string;
   revisionUpdatedAt?: string;
   revisionNote?: string;
+  promptVersion?: string;
+  analysisModel?: string;
+  analysisThinkingLevel?: string;
+  analysisFallbackUsed?: boolean;
+  unplacedOpenings?: UnplacedOpeningWarning[];
   buildingType: string;
   architecturalStyle: string;
   units: UnitSystem;
@@ -384,6 +425,7 @@ export interface CanonicalBuilding {
   cameras?: CameraPreset[];
   calibration: ScaleCalibration;
   renderQuality: RenderQualityPreset;
+  validationConfirmedAt?: string;
 }
 
 export type UploadProcessingStatus =
@@ -396,6 +438,54 @@ export type UploadProcessingStatus =
   | 'generating_3d'
   | 'completed'
   | 'failed';
+
+export type AnalysisMode = 'fast' | 'balanced' | 'detailed';
+
+export interface AnalysisTimings {
+  preprocessMs: number;
+  cacheLookupMs: number;
+  geminiApiMs: number;
+  firstByteMs?: number;
+  parseMs: number;
+  canonicalConvertMs: number;
+  validateMs: number;
+  persistMs: number;
+  totalMs: number;
+  modelUsed: string;
+  thinkingLevel?: string;
+  cacheHit: boolean;
+  fallbackUsed?: boolean;
+  responseChars?: number;
+}
+
+export interface AnalysisProgressEvent {
+  type: 'progress' | 'heartbeat' | 'complete' | 'error';
+  stage:
+    | 'preprocessing'
+    | 'checking_cache'
+    | 'calling_gemini'
+    | 'fallback_gemini'
+    | 'parsing_response'
+    | 'converting_canonical'
+    | 'validating_geometry'
+    | 'saving_model'
+    | 'completed'
+    | 'failed';
+  message: string;
+  elapsedMs: number;
+  model?: string;
+  thinkingLevel?: string;
+  cacheHit?: boolean;
+  fallbackUsed?: boolean;
+  timings?: AnalysisTimings;
+  error?: string;
+  statusCode?: number;
+  uploadId?: string;
+  revisionId?: string;
+  project?: Project;
+  analysis?: unknown;
+  validation?: ArchitecturalValidationReport;
+}
 
 export interface UploadedPlanAsset {
   id: string;
@@ -417,7 +507,48 @@ export interface UploadedPlanAsset {
   processingStatus?: UploadProcessingStatus;
   processingError?: string;
   analyzedRevisionId?: string;
+  promptVersion?: string;
+  analysisModel?: string;
+  analysisFallbackUsed?: boolean;
   uploadedAt: string;
+}
+
+export interface SceneVerificationIssue {
+  id: string;
+  severity: ValidationSeverity;
+  category:
+    | 'opening_cutout'
+    | 'grounding'
+    | 'stair_clearance'
+    | 'opening_bounds'
+    | 'mesh_integrity'
+    | 'asset_load'
+    | 'parity'
+    | 'site_clearance'
+    | 'scale_proportion';
+  floorId?: string;
+  entityId?: string;
+  message: string;
+}
+
+export interface SceneVerificationReport {
+  timestamp: string;
+  durationMs: number;
+  passed: boolean;
+  errorCount: number;
+  warningCount: number;
+  metrics: {
+    canonicalRooms: number;
+    builtRoomSlabs: number;
+    canonicalWalls: number;
+    builtUniqueWalls: number;
+    builtWallSegments: number;
+    canonicalOpenings: number;
+    builtOpenings: number;
+    canonicalFurniture: number;
+    builtFurniture: number;
+  };
+  issues: SceneVerificationIssue[];
 }
 
 export interface RenderCapture {

@@ -1,4 +1,7 @@
 import {
+  AnalysisMode,
+  AnalysisProgressEvent,
+  AnalysisTimings,
   CanonicalQualityTier,
   Project,
   ProjectSummary,
@@ -107,25 +110,152 @@ export async function uploadPlanFile(
   );
 }
 
-export async function analyzeFloorPlanWithAI(payload: {
+export interface AnalyzeFloorPlanPayload {
   projectId: string;
   uploadId?: string;
   imageBase64?: string;
   mimeType?: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
+  analysisBase64?: string;
+  analysisMimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
+  imageTransformKey?: string;
   floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
   userInstructions?: string;
   pdfPage?: number;
-}): Promise<{
+  analysisMode?: AnalysisMode;
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}
+
+export interface AnalyzeFloorPlanResult {
   project: Project;
   uploadId?: string;
   revisionId?: string;
   analysis?: unknown;
-}> {
-  return handleJson(
-    await fetch('/api/ai/analyze-floorplan', {
+  timings?: AnalysisTimings;
+  cacheHit?: boolean;
+  fallbackUsed?: boolean;
+}
+
+export async function analyzeFloorPlanWithAI(
+  payload: AnalyzeFloorPlanPayload,
+): Promise<AnalyzeFloorPlanResult> {
+  const { timeoutMs = 130_000, ...body } = payload;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await handleJson(
+      await fetch('/api/ai/analyze-floorplan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      }),
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Floor plan analysis timed out after ${Math.round(timeoutMs / 1000)}s. Please retry or switch to Fast mode.`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function analyzeFloorPlanWithStream(
+  payload: AnalyzeFloorPlanPayload,
+  onEvent: (event: AnalysisProgressEvent) => void,
+): Promise<AnalyzeFloorPlanResult> {
+  const { timeoutMs = 130_000, ...body } = payload;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch('/api/ai/analyze-floorplan-stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error((errData as { error?: string }).error || `Analysis stream failed (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: AnalyzeFloorPlanResult | null = null;
+    let streamError: string | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx !== -1) {
+        const rawBlock = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        sepIdx = buffer.indexOf('\n\n');
+
+        if (!rawBlock.startsWith('data:')) continue;
+        const jsonStr = rawBlock.slice(5).trim();
+        if (!jsonStr) continue;
+
+        let ev: AnalysisProgressEvent;
+        try {
+          ev = JSON.parse(jsonStr) as AnalysisProgressEvent;
+        } catch {
+          continue;
+        }
+
+        onEvent(ev);
+        if (ev.type === 'complete' && ev.project) {
+          finalResult = {
+            project: ev.project,
+            uploadId: ev.uploadId,
+            revisionId: ev.revisionId,
+            analysis: ev.analysis,
+            timings: ev.timings,
+            cacheHit: ev.cacheHit,
+            fallbackUsed: ev.fallbackUsed ?? ev.timings?.fallbackUsed,
+          };
+        } else if (ev.type === 'error') {
+          streamError = ev.error || ev.message || 'Floor plan analysis failed.';
+        }
+      }
+    }
+
+    if (streamError) throw new Error(streamError);
+    if (!finalResult) {
+      throw new Error('Analysis stream ended unexpectedly before completing. Please retry.');
+    }
+    return finalResult;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(`Floor plan analysis timed out after ${Math.round(timeoutMs / 1000)}s. Please retry.`);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function rebuildProjectGeometry(
+  projectId: string,
+  options?: { repairFurniture?: boolean },
+): Promise<{
+  project: Project;
+  movedFurnitureCount: number;
+  reattachedOpenings: number;
+  unplacedOpenings: NonNullable<Project['building']['unplacedOpenings']>;
+}> {
+  return handleJson(
+    await fetch(`/api/projects/${encodeURIComponent(projectId)}/rebuild-geometry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repairFurniture: options?.repairFurniture !== false }),
     }),
   );
 }

@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_MATERIALS } from '../data/materials';
 import { CameraMode, SelectionPayload, ViewportOptions } from '../engine/AlteriaViewport';
-import { LightingMood, Project, RenderQualityPreset } from '../types/architecture';
+import { LightingMood, Project, RenderQualityPreset, SceneVerificationReport } from '../types/architecture';
 import { uploadCustomGlbAsset } from '../utils/api';
 import { validateArchitecture } from '../utils/architecturalValidator';
 import { formatArea, formatLength } from '../utils/geometryMath';
@@ -57,6 +57,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('building');
   const [selected, setSelected] = useState<SelectionPayload | null>(null);
   const [showValidationPanel, setShowValidationPanel] = useState(false);
+  const [sceneVerification, setSceneVerification] = useState<SceneVerificationReport | null>(null);
   const [hdriStatus, setHdriStatus] = useState('');
   const [glbStatus, setGlbStatus] = useState('');
   const hdriInputRef = useRef<HTMLInputElement | null>(null);
@@ -321,7 +322,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                   : 'border-[#252934] bg-[#141720] text-[#8db89d]'
               }`}
             >
-              {validationReport.errorCount > 0 ? (
+              {validationReport.errorCount > 0 || (sceneVerification && sceneVerification.errorCount > 0) ? (
                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
               ) : (
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
@@ -329,6 +330,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
               {validationReport.errorCount > 0
                 ? `${validationReport.errorCount} Err · ${validationReport.warningCount} Warn`
                 : `Valid (${validationReport.warningCount} Warn)`}
+              {sceneVerification && sceneVerification.errorCount > 0 ? ` · 3D:${sceneVerification.errorCount}` : ''}
             </button>
             <Camera className="h-3.5 w-3.5 text-[#c9a25e]" aria-hidden="true" />
             <select
@@ -358,6 +360,7 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
             customMaterials={materials}
             options={options}
             onSelect={handleSelect}
+            onSceneVerified={setSceneVerification}
           />
 
           {/* Quiet Walkthrough Hint */}
@@ -380,6 +383,17 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                   Close
                 </button>
               </div>
+              {validationReport.connectivity && (
+                <div className="mb-2 flex flex-wrap gap-3 rounded bg-[#141720] px-2 py-1.5 font-mono text-[10px] text-[#b4b9c4] tabular-nums">
+                  <span>Entrances: {validationReport.connectivity.entranceOpeningIds.length}</span>
+                  <span>
+                    Reachable: {validationReport.connectivity.reachableRoomIds.length}/
+                    {validationReport.connectivity.reachableRoomIds.length +
+                      validationReport.connectivity.unreachableRoomIds.length}
+                  </span>
+                  <span>Review: {validationReport.connectivity.reviewDoorIds.length}</span>
+                </div>
+              )}
               <div className="space-y-2">
                 {validationReport.issues.slice(0, 14).map((iss) => (
                   <div key={iss.id} className="rounded border border-[#20242e] bg-[#13161e] p-2">
@@ -398,6 +412,46 @@ export const Studio3DView: React.FC<Studio3DViewProps> = ({
                   </div>
                 ))}
               </div>
+              {sceneVerification && (
+                <div
+                  data-testid="scene-verification-section"
+                  className="mt-2.5 border-t border-[#252934] pt-2"
+                >
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="font-semibold text-[#eceae4]">
+                      3D Scene ({sceneVerification.durationMs}ms)
+                    </span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        sceneVerification.errorCount > 0 ? 'text-[#e89898]' : 'text-[#8db89d]'
+                      }`}
+                    >
+                      {sceneVerification.errorCount} Err · {sceneVerification.warningCount} Warn
+                    </span>
+                  </div>
+                  <div className="mb-1.5 flex flex-wrap gap-2 rounded bg-[#141720] px-2 py-1 font-mono text-[10px] text-[#b4b9c4] tabular-nums">
+                    <span>R:{sceneVerification.metrics.builtRoomSlabs}/{sceneVerification.metrics.canonicalRooms}</span>
+                    <span>
+                      W:{sceneVerification.metrics.builtUniqueWalls}/{sceneVerification.metrics.canonicalWalls} ({sceneVerification.metrics.builtWallSegments} seg)
+                    </span>
+                    <span>O:{sceneVerification.metrics.builtOpenings}/{sceneVerification.metrics.canonicalOpenings}</span>
+                    <span>F:{sceneVerification.metrics.builtFurniture}/{sceneVerification.metrics.canonicalFurniture}</span>
+                  </div>
+                  {sceneVerification.issues.length > 0 ? (
+                    <div className="space-y-1">
+                      {sceneVerification.issues.slice(0, 8).map((si) => (
+                        <div key={si.id} className="rounded border border-[#20242e] bg-[#13161e] px-2 py-1 text-[10px]">
+                          <span className={si.severity === 'error' ? 'text-[#e89898]' : 'text-[#e0c078]'}>
+                            [{si.category}] {si.message}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-[#8db89d]">All post-build 3D checks passed.</p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

@@ -173,7 +173,7 @@ export const FloorPlanMiniPreview: React.FC<FloorPlanMiniPreviewProps> = ({
         />
       ))}
 
-      {/* Openings */}
+      {/* Openings with architectural door swing arcs & window glazing lines */}
       {floor.openings.map((op) => {
         const wall = floor.walls.find((w) => w.id === op.wallId);
         if (!wall) return null;
@@ -183,19 +183,71 @@ export const FloorPlanMiniPreview: React.FC<FloorPlanMiniPreviewProps> = ({
         if (len < 0.05) return null;
         const ux = dx / len;
         const uz = dz / len;
-        const s = op.offsetAlongWall - op.width * 0.5;
-        const e = op.offsetAlongWall + op.width * 0.5;
+        const nx = -uz;
+        const nz = ux;
+        const half = Math.min(op.width * 0.5, Math.max(0.05, len * 0.5 - 0.04));
+        const clamped = Math.max(half + 0.04, Math.min(len - half - 0.04, op.offsetAlongWall));
+        const s = clamped - half;
+        const e = clamped + half;
+        const sx = wall.start.x + ux * s;
+        const sz = wall.start.z + uz * s;
+        const ex = wall.start.x + ux * e;
+        const ez = wall.start.z + uz * e;
         const isWin = op.type === 'window' || op.type === 'vent';
+        const isReview = Boolean(op.reviewRequired || op.source === 'unknown' || op.confidence < 0.6);
+
+        if (isWin) {
+          return (
+            <g key={op.id}>
+              <line x1={sx} y1={sz} x2={ex} y2={ez} stroke="#0f1116" strokeWidth={wall.thickness * 1.15} />
+              <line x1={sx + nx * 0.045} y1={sz + nz * 0.045} x2={ex + nx * 0.045} y2={ez + nz * 0.045} stroke="#6da2c9" strokeWidth="0.045" />
+              <line x1={sx - nx * 0.045} y1={sz - nz * 0.045} x2={ex - nx * 0.045} y2={ez - nz * 0.045} stroke="#6da2c9" strokeWidth="0.045" />
+            </g>
+          );
+        }
+
+        if (op.type === 'sliding_door' || op.type === 'archway') {
+          return (
+            <g key={op.id}>
+              <line x1={sx} y1={sz} x2={ex} y2={ez} stroke="#0f1116" strokeWidth={wall.thickness * 1.2} />
+              <line
+                x1={sx}
+                y1={sz}
+                x2={ex}
+                y2={ez}
+                stroke={isReview ? '#e88b6b' : op.type === 'archway' ? '#a6987e' : '#c9a25e'}
+                strokeWidth="0.06"
+                strokeDasharray={op.type === 'archway' ? '0.14 0.1' : undefined}
+              />
+            </g>
+          );
+        }
+
+        // Standard hinged door or entrance gate with CAD leaf + quarter swing arc
+        const swingSign = op.direction.startsWith('outward') ? -1 : 1;
+        const hingeAtEnd = op.direction.endsWith('left');
+        const hx = hingeAtEnd ? ex : sx;
+        const hz = hingeAtEnd ? ez : sz;
+        const lx = hx + nx * swingSign * (half * 2);
+        const lz = hz + nz * swingSign * (half * 2);
+        const tipX = hingeAtEnd ? sx : ex;
+        const tipZ = hingeAtEnd ? sz : ez;
+        const r = half * 2;
+        const sweep = hingeAtEnd ? (swingSign > 0 ? 1 : 0) : swingSign > 0 ? 0 : 1;
+        const strokeCol = isReview ? '#e88b6b' : op.isEntrance ? '#e8c47a' : '#c9a25e';
         return (
-          <line
-            key={op.id}
-            x1={wall.start.x + ux * s}
-            y1={wall.start.z + uz * s}
-            x2={wall.start.x + ux * e}
-            y2={wall.start.z + uz * e}
-            stroke={isWin ? '#6da2c9' : '#c9a25e'}
-            strokeWidth={wall.thickness * 1.1}
-          />
+          <g key={op.id}>
+            <line x1={sx} y1={sz} x2={ex} y2={ez} stroke="#0f1116" strokeWidth={wall.thickness * 1.25} />
+            <path
+              d={`M ${tipX} ${tipZ} A ${r} ${r} 0 0 ${sweep} ${lx} ${lz}`}
+              fill="none"
+              stroke={strokeCol}
+              strokeWidth="0.032"
+              strokeDasharray={isReview ? '0.09 0.08' : undefined}
+              opacity={0.78}
+            />
+            <line x1={hx} y1={hz} x2={lx} y2={lz} stroke={strokeCol} strokeWidth={op.isEntrance ? 0.075 : 0.055} />
+          </g>
         );
       })}
 

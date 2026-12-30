@@ -14,12 +14,16 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  AnalysisMode,
+  AnalysisProgressEvent,
+  AnalysisTimings,
   Project,
   StudioRoute,
   UploadedPlanAsset,
-  UploadProcessingStatus,
 } from '../types/architecture';
-import { analyzeFloorPlanWithAI, createProject, uploadPlanFile } from '../utils/api';
+import { analyzeFloorPlanWithStream, createProject, uploadPlanFile } from '../utils/api';
+import { preprocessImageForAnalysis } from '../utils/imagePreprocess';
+import { PROMPT_VERSION } from '../utils/validation';
 
 interface UploadViewProps {
   project: Project;
@@ -28,21 +32,40 @@ interface UploadViewProps {
   onNavigate: (route: StudioRoute) => void;
 }
 
-const PROCESSING_STAGES: Array<{ key: UploadProcessingStatus; label: string }> = [
-  { key: 'uploading', label: 'Uploading' },
+type UiPipelineStage =
+  | 'validating'
+  | 'uploading'
+  | 'preprocessing'
+  | 'checking_cache'
+  | 'calling_gemini'
+  | 'fallback_gemini'
+  | 'parsing_response'
+  | 'converting_canonical'
+  | 'validating_geometry'
+  | 'saving_model'
+  | 'completed'
+  | 'failed';
+
+const PIPELINE_STEPS: Array<{ key: UiPipelineStage; label: string }> = [
   { key: 'validating', label: 'Validating file' },
-  { key: 'preparing', label: 'Preparing image' },
-  { key: 'analyzing', label: 'Analyzing with Gemini' },
-  { key: 'extracting', label: 'Extracting architecture' },
+  { key: 'uploading', label: 'Uploading original sheet' },
+  { key: 'preprocessing', label: 'Preprocessing & hashing' },
+  { key: 'checking_cache', label: 'Checking exact-match cache' },
+  { key: 'calling_gemini', label: 'Analyzing with Gemini Vision' },
+  { key: 'parsing_response', label: 'Parsing architectural JSON' },
+  { key: 'converting_canonical', label: 'Reconstructing 3D geometry' },
   { key: 'validating_geometry', label: 'Validating geometry' },
-  { key: 'generating_3d', label: 'Generating 3D model' },
+  { key: 'saving_model', label: 'Saving building revision' },
   { key: 'completed', label: 'Completed' },
 ];
 
 const SUPPORTED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf', 'dxf']);
 
 function inferMimeType(file: File, ext: string): string {
-  if (file.type && ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'application/dxf'].includes(file.type)) {
+  if (
+    file.type &&
+    ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'application/dxf'].includes(file.type)
+  ) {
     return file.type;
   }
   if (ext === 'png') return 'image/png';
@@ -62,6 +85,25 @@ function getPreviewUrl(plan: UploadedPlanAsset): string {
   return plan.dataUrl;
 }
 
+interface RetryJobPayload {
+  projectId: string;
+  uploadId: string;
+  fileName: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
+  analysisBase64?: string;
+  analysisMimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
+  imageTransformKey?: string;
+  floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
+  pdfPage?: number;
+  analysisMode: AnalysisMode;
+}
+
+function timeoutForMode(mode: AnalysisMode): number {
+  if (mode === 'fast') return 105_000;
+  if (mode === 'detailed') return 140_000;
+  return 120_000;
+}
+
 export const UploadView: React.FC<UploadViewProps> = ({
   project,
   onUpdateProject,
@@ -69,23 +111,24 @@ export const UploadView: React.FC<UploadViewProps> = ({
   onNavigate,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [createNewProject, setCreateNewProject] = useState(true);
   const [autoAnalyze, setAutoAnalyze] = useState(true);
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('balanced');
   const [pdfPage, setPdfPage] = useState(1);
-  const [pipelineStage, setPipelineStage] = useState<UploadProcessingStatus | null>(null);
-  const [failedStage, setFailedStage] = useState<UploadProcessingStatus | null>(null);
+
+  const [pipelineStage, setPipelineStage] = useState<UiPipelineStage | null>(null);
+  const [failedStage, setFailedStage] = useState<UiPipelineStage | null>(null);
+  const [liveMessage, setLiveMessage] = useState('');
+  const [lastTimings, setLastTimings] = useState<AnalysisTimings | null>(null);
+  const [preprocessNote, setPreprocessNote] = useState('');
   const [lastSummary, setLastSummary] = useState('');
-  const [pendingRetry, setPendingRetry] = useState<{
-    projectId: string;
-    uploadId: string;
-    fileName: string;
-    mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
-    floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
-    pdfPage?: number;
-  } | null>(null);
+  const [fallbackWarning, setFallbackWarning] = useState('');
+  const [pendingRetry, setPendingRetry] = useState<RetryJobPayload | null>(null);
 
   const latestPlanId = project.uploadedPlans[project.uploadedPlans.length - 1]?.id ?? '';
   const [selectedPlanId, setSelectedPlanId] = useState<string>(latestPlanId);
@@ -107,56 +150,94 @@ export const UploadView: React.FC<UploadViewProps> = ({
     project.uploadedPlans.find((p) => p.id === selectedPlanId) ??
     project.uploadedPlans[project.uploadedPlans.length - 1];
 
-  const runAnalysisPipeline = async (job: {
-    projectId: string;
-    uploadId: string;
-    fileName: string;
-    mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf';
-    floorHint: 'full' | 'left_ground_right_first' | 'top_ground_bottom_first';
-    pdfPage?: number;
-  }) => {
+  const runAnalysisPipeline = async (job: RetryJobPayload, forceRefresh = false) => {
+    const guardKey = `${job.projectId}:${job.uploadId}`;
+    if (inFlightKeyRef.current === guardKey) {
+      setError('Analysis is already running for this drawing.');
+      return;
+    }
+
+    inFlightKeyRef.current = guardKey;
     setPendingRetry(job);
     setFailedStage(null);
     setError('');
     setLastSummary('');
-    setPipelineStage('analyzing');
+    setFallbackWarning('');
+    setLastTimings(null);
+    setPipelineStage('preprocessing');
+    setLiveMessage('Connecting to real-time analysis stream...');
+
+    const onStreamEvent = (ev: AnalysisProgressEvent) => {
+      if (ev.type === 'progress' || ev.type === 'heartbeat') {
+        const mappedStage: UiPipelineStage =
+          ev.stage === 'fallback_gemini' ? 'calling_gemini' : (ev.stage as UiPipelineStage);
+        setPipelineStage(mappedStage);
+        setLiveMessage(ev.message);
+        if (ev.stage === 'fallback_gemini') {
+          setFallbackWarning(ev.message);
+        }
+      } else if (ev.type === 'error') {
+        const mappedFail: UiPipelineStage =
+          ev.stage === 'fallback_gemini' ? 'calling_gemini' : (ev.stage as UiPipelineStage);
+        setFailedStage(mappedFail);
+        setPipelineStage('failed');
+        setLiveMessage(ev.message);
+      } else if (ev.type === 'complete') {
+        setPipelineStage('completed');
+        setLiveMessage(ev.message);
+      }
+    };
 
     try {
-      const result = await analyzeFloorPlanWithAI({
-        projectId: job.projectId,
-        uploadId: job.uploadId,
-        mimeType: job.mimeType,
-        floorHint: job.floorHint,
-        pdfPage: job.pdfPage,
-      });
-
-      setPipelineStage('extracting');
-      await new Promise((r) => window.setTimeout(r, 120));
-      setPipelineStage('validating_geometry');
-      await new Promise((r) => window.setTimeout(r, 120));
-      setPipelineStage('generating_3d');
+      const result = await analyzeFloorPlanWithStream(
+        {
+          projectId: job.projectId,
+          uploadId: job.uploadId,
+          mimeType: job.mimeType,
+          analysisBase64: job.analysisBase64,
+          analysisMimeType: job.analysisMimeType,
+          imageTransformKey: job.imageTransformKey,
+          floorHint: job.floorHint,
+          pdfPage: job.pdfPage,
+          analysisMode: job.analysisMode,
+          forceRefresh,
+          timeoutMs: timeoutForMode(job.analysisMode),
+        },
+        onStreamEvent,
+      );
 
       await onProjectCreated(result.project);
       const floorsCount = result.project.building.floors.length;
       const roomsCount = result.project.building.floors.reduce((acc, f) => acc + f.rooms.length, 0);
       setSelectedPlanId(job.uploadId);
       setPipelineStage('completed');
+      setLastTimings(result.timings ?? null);
       setPendingRetry(null);
+      const usedFallback = Boolean(result.fallbackUsed ?? result.timings?.fallbackUsed);
+      if (usedFallback) {
+        setFallbackWarning(
+          `Primary model was temporarily unavailable; fallback model ${result.timings?.modelUsed ?? 'secondary'} completed this extraction. Re-run in Balanced mode when ready for maximum accuracy.`,
+        );
+      }
       setLastSummary(
-        `Reconstructed ${floorsCount} floor(s), ${roomsCount} room(s) · Project "${result.project.name}" · Building ${result.project.building.id} (${result.revisionId ?? result.project.building.revisionId ?? 'rev'})`,
+        `Reconstructed ${floorsCount} floor(s), ${roomsCount} room(s) · Project "${result.project.name}" · Building ${result.project.building.id} (${result.revisionId ?? result.project.building.revisionId ?? 'rev'})${result.cacheHit ? ' · Cache hit' : ''}${usedFallback ? ' · Fallback used' : ''}`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI floor plan analysis failed.';
-      setFailedStage('analyzing');
+      setFailedStage((prev) => prev ?? 'calling_gemini');
       setPipelineStage('failed');
       setError(msg);
+    } finally {
+      inFlightKeyRef.current = null;
     }
   };
 
   const handleFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0 || busy) return;
     setError('');
     setLastSummary('');
+    setLastTimings(null);
+    setPreprocessNote('');
     setFailedStage(null);
     setPendingRetry(null);
     setBusy(true);
@@ -165,6 +246,7 @@ export const UploadView: React.FC<UploadViewProps> = ({
       const files = Array.from(fileList);
       for (const file of files) {
         setPipelineStage('validating');
+        setLiveMessage(`Checking "${file.name}"...`);
 
         const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
         if (ext === 'dwg') {
@@ -189,7 +271,6 @@ export const UploadView: React.FC<UploadViewProps> = ({
           throw new Error(`Could not determine file MIME type for "${file.name}".`);
         }
 
-        setPipelineStage('preparing');
         const reader = new FileReader();
         const dataUrl: string = await new Promise((resolve, reject) => {
           reader.onload = () => resolve(String(reader.result));
@@ -203,21 +284,36 @@ export const UploadView: React.FC<UploadViewProps> = ({
 
         let widthPx = 0;
         let heightPx = 0;
+        let analysisBase64: string | undefined;
+        let analysisMimeType: 'image/png' | 'image/jpeg' | 'image/webp' | undefined;
+        let imageTransformKey = 'default';
+
         if (resolvedMime.startsWith('image/')) {
-          const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-            const img = new Image();
-            img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
-            img.onerror = () => resolve({ w: 0, h: 0 });
-            img.src = dataUrl;
+          setPipelineStage('preprocessing');
+          setLiveMessage(`Optimizing "${file.name}" for architectural vision analysis...`);
+          const pre = await preprocessImageForAnalysis(dataUrl, resolvedMime, file.size, {
+            rotationDeg: 0,
+            brightness: 100,
+            contrast: 100,
           });
-          widthPx = dims.w;
-          heightPx = dims.h;
-          if (widthPx === 0 || heightPx === 0) {
-            throw new Error(`"${file.name}" is not a readable image.`);
+          widthPx = pre.widthPx;
+          heightPx = pre.heightPx;
+          imageTransformKey = pre.transformKey;
+          if (pre.wasOptimized) {
+            analysisBase64 = pre.analysisBase64;
+            analysisMimeType = pre.analysisMimeType;
+            setPreprocessNote(
+              `Preprocessed in ${pre.durationMs}ms · ${(pre.originalBytes / 1024).toFixed(0)} KB → ${(pre.optimizedBytes / 1024).toFixed(0)} KB (${pre.widthPx}×${pre.heightPx})`,
+            );
+          } else {
+            setPreprocessNote(
+              `Ready in ${pre.durationMs}ms · ${(pre.originalBytes / 1024).toFixed(0)} KB (${pre.widthPx}×${pre.heightPx})`,
+            );
           }
         }
 
         setPipelineStage('uploading');
+        setLiveMessage(`Uploading original "${file.name}"...`);
         let targetProjectId = project.id;
         let targetAssignedFloors = project.building.floors.map((f) => f.id);
 
@@ -260,8 +356,12 @@ export const UploadView: React.FC<UploadViewProps> = ({
             uploadId: res.asset.id,
             fileName: file.name,
             mimeType: resolvedMime as 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf',
+            analysisBase64,
+            analysisMimeType,
+            imageTransformKey,
             floorHint: regionHint,
             pdfPage: resolvedMime === 'application/pdf' ? Math.max(1, pdfPage) : undefined,
+            analysisMode,
           });
         } else if (canAnalyzeWithGemini) {
           setPendingRetry({
@@ -269,22 +369,26 @@ export const UploadView: React.FC<UploadViewProps> = ({
             uploadId: res.asset.id,
             fileName: file.name,
             mimeType: resolvedMime as 'image/png' | 'image/jpeg' | 'image/webp' | 'application/pdf',
+            analysisBase64,
+            analysisMimeType,
+            imageTransformKey,
             floorHint: regionHint,
             pdfPage: resolvedMime === 'application/pdf' ? Math.max(1, pdfPage) : undefined,
+            analysisMode,
           });
-          setPipelineStage('preparing');
+          setPipelineStage('preprocessing');
           setLastSummary(
-            `Uploaded "${file.name}" (${res.asset.id}) to project "${res.project.name}". Click "Analyze with Gemini" to generate the 3D building.`,
+            `Uploaded "${file.name}" (${res.asset.id}) to project "${res.project.name}". Click "Analyze with Gemini" to reconstruct the 3D building.`,
           );
         } else {
-          setPipelineStage('preparing');
+          setPipelineStage('preprocessing');
           setLastSummary(
             `Uploaded DXF file "${file.name}" (${res.asset.id}). Convert to PNG/JPG/WebP/PDF for Gemini Vision reconstruction.`,
           );
         }
       }
     } catch (err) {
-      setFailedStage((prev) => prev ?? pipelineStage ?? 'validating');
+      setFailedStage((prev) => prev ?? (pipelineStage && pipelineStage !== 'failed' ? pipelineStage : 'validating'));
       setPipelineStage('failed');
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
@@ -292,8 +396,8 @@ export const UploadView: React.FC<UploadViewProps> = ({
     }
   };
 
-  const handleAnalyzeActivePlan = async () => {
-    if (!activePlan) return;
+  const handleAnalyzeActivePlan = async (forceRefresh = false) => {
+    if (!activePlan || busy) return;
     if (
       activePlan.mimeType !== 'image/png' &&
       activePlan.mimeType !== 'image/jpeg' &&
@@ -305,27 +409,73 @@ export const UploadView: React.FC<UploadViewProps> = ({
     }
     setBusy(true);
     try {
-      await runAnalysisPipeline({
-        projectId: project.id,
-        uploadId: activePlan.id,
-        fileName: activePlan.fileName,
-        mimeType: activePlan.mimeType,
-        floorHint: regionHint,
-        pdfPage: activePlan.mimeType === 'application/pdf' ? activePlan.pdfPage ?? pdfPage : undefined,
-      });
+      let analysisBase64: string | undefined;
+      let analysisMimeType: 'image/png' | 'image/jpeg' | 'image/webp' | undefined;
+      let imageTransformKey = 'default';
+
+      if (activePlan.mimeType.startsWith('image/') && activePlan.dataUrl) {
+        const rot = activePlan.rotationDeg ?? 0;
+        const br = activePlan.brightness ?? 100;
+        const ct = activePlan.contrast ?? 100;
+        const hasAdjustments = rot !== 0 || br !== 100 || ct !== 100;
+        if (hasAdjustments) {
+          setPipelineStage('preprocessing');
+          setLiveMessage(`Applying image adjustments (rot ${rot}°, bright ${br}%, contrast ${ct}%)...`);
+          const blob = await fetch(getPreviewUrl(activePlan)).then((r) => r.blob());
+          const dataUrl: string = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error('Failed to read image for preprocessing.'));
+            reader.readAsDataURL(blob);
+          });
+          const pre = await preprocessImageForAnalysis(dataUrl, activePlan.mimeType, blob.size, {
+            rotationDeg: rot,
+            brightness: br,
+            contrast: ct,
+          });
+          imageTransformKey = pre.transformKey;
+          if (pre.wasOptimized) {
+            analysisBase64 = pre.analysisBase64;
+            analysisMimeType = pre.analysisMimeType;
+            setPreprocessNote(
+              `Adjusted in ${pre.durationMs}ms · ${(pre.originalBytes / 1024).toFixed(0)} KB → ${(pre.optimizedBytes / 1024).toFixed(0)} KB (${pre.widthPx}×${pre.heightPx})`,
+            );
+          }
+        }
+      }
+
+      await runAnalysisPipeline(
+        {
+          projectId: project.id,
+          uploadId: activePlan.id,
+          fileName: activePlan.fileName,
+          mimeType: activePlan.mimeType,
+          analysisBase64,
+          analysisMimeType,
+          imageTransformKey,
+          floorHint: regionHint,
+          pdfPage: activePlan.mimeType === 'application/pdf' ? activePlan.pdfPage ?? pdfPage : undefined,
+          analysisMode,
+        },
+        forceRefresh,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to prepare drawing for analysis.');
+      setPipelineStage('failed');
     } finally {
       setBusy(false);
     }
   };
 
   const handleRetry = async () => {
+    if (busy) return;
     if (!pendingRetry) {
-      await handleAnalyzeActivePlan();
+      await handleAnalyzeActivePlan(false);
       return;
     }
     setBusy(true);
     try {
-      await runAnalysisPipeline(pendingRetry);
+      await runAnalysisPipeline({ ...pendingRetry, analysisMode }, false);
     } finally {
       setBusy(false);
     }
@@ -349,15 +499,20 @@ export const UploadView: React.FC<UploadViewProps> = ({
     return `${plan.widthPx} × ${plan.heightPx} px (${mp.toFixed(1)} MP) · ${note}`;
   };
 
-  const stageOrderIndex = (s: UploadProcessingStatus | null) =>
-    s ? PROCESSING_STAGES.findIndex((st) => st.key === s) : -1;
+  const stageIdx = (s: UiPipelineStage | null) =>
+    s ? PIPELINE_STEPS.findIndex((st) => st.key === (s === 'fallback_gemini' ? 'calling_gemini' : s)) : -1;
 
-  const currentIdx = stageOrderIndex(pipelineStage);
-  const failedIdx = stageOrderIndex(failedStage);
+  const currentIdx = stageIdx(pipelineStage);
+  const failedIdx = stageIdx(failedStage);
 
   const canAnalyzeSelected =
     Boolean(activePlan) &&
     ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(activePlan?.mimeType ?? '');
+
+  const isLegacyPrompt =
+    canAnalyzeSelected &&
+    ((activePlan?.promptVersion && activePlan.promptVersion !== PROMPT_VERSION) ||
+      (project.building.promptVersion !== PROMPT_VERSION));
 
   return (
     <div className="mx-auto max-w-[1320px] px-6 py-8">
@@ -365,7 +520,7 @@ export const UploadView: React.FC<UploadViewProps> = ({
         <div>
           <h1 className="text-[24px] font-semibold tracking-tight text-[#eceae4]">Upload Floor Plan</h1>
           <p className="mt-1 text-[13px] text-[#969ba6]">
-            Import PNG, JPG, JPEG, WebP, or PDF architectural sheets. Each new upload creates a dedicated project and runs live Gemini Vision reconstruction.
+            Import PNG, JPG, JPEG, WebP, or PDF architectural sheets. Each new upload creates a dedicated project with live backend progress streaming.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -373,11 +528,11 @@ export const UploadView: React.FC<UploadViewProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={handleAnalyzeActivePlan}
+              onClick={() => handleAnalyzeActivePlan(false)}
               className="inline-flex items-center gap-2 rounded border border-[#3a4152] bg-[#181c26] px-3.5 py-2 text-[12px] font-medium text-[#eceae4] hover:border-[#c9a25e] disabled:opacity-50 whitespace-nowrap"
             >
               <Sparkles className="h-3.5 w-3.5 text-[#c9a25e]" aria-hidden="true" />
-              Analyze with Gemini
+              {busy ? 'Analyzing...' : 'Analyze with Gemini'}
             </button>
           )}
           <button
@@ -476,6 +631,22 @@ export const UploadView: React.FC<UploadViewProps> = ({
             </label>
 
             <div className="border-t border-[#1e222b] pt-3">
+              <label htmlFor="analysis-mode" className="block text-[12px] font-medium text-[#c5cad3]">
+                Analysis speed &amp; depth
+              </label>
+              <select
+                id="analysis-mode"
+                value={analysisMode}
+                onChange={(e) => setAnalysisMode(e.target.value as AnalysisMode)}
+                className="mt-1.5 w-full rounded border border-[#2d323e] bg-[#0e1015] px-3 py-2 text-[12px]"
+              >
+                <option value="balanced">Balanced (gemini-helium high + fallback)</option>
+                <option value="fast">Fast Draft (gemini-3.5-flash-lite minimal)</option>
+                <option value="detailed">Detailed (gemini-helium high, extended timeout)</option>
+              </select>
+            </div>
+
+            <div>
               <label htmlFor="sheet-layout" className="block text-[12px] font-medium text-[#c5cad3]">
                 Drawing layout
               </label>
@@ -516,7 +687,7 @@ export const UploadView: React.FC<UploadViewProps> = ({
               data-testid="upload-pipeline-status"
               className="rounded-md border border-[#252934] bg-[#12141a] p-4"
             >
-              <div className="mb-2.5 flex items-center justify-between text-[12px] font-medium text-[#eceae4]">
+              <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-[#eceae4]">
                 <span>Reconstruction Status</span>
                 <span
                   className={`font-mono text-[11px] uppercase ${
@@ -530,12 +701,18 @@ export const UploadView: React.FC<UploadViewProps> = ({
                   {pipelineStage === 'failed' ? 'Failed' : pipelineStage === 'completed' ? 'Completed' : 'Running'}
                 </span>
               </div>
+              {liveMessage && (
+                <p className="mb-2.5 font-mono text-[11px] text-[#969ba6]">{liveMessage}</p>
+              )}
               <ol className="space-y-1.5 text-[12px]">
-                {PROCESSING_STAGES.map((stage, idx) => {
+                {PIPELINE_STEPS.map((stage, idx) => {
                   const isCompleted =
                     pipelineStage === 'completed' || (currentIdx > idx && pipelineStage !== 'failed');
                   const isFailed = pipelineStage === 'failed' && failedIdx === idx;
-                  const isActive = pipelineStage === stage.key && pipelineStage !== 'completed' && pipelineStage !== 'failed';
+                  const isActive =
+                    (pipelineStage === stage.key || (pipelineStage === 'fallback_gemini' && stage.key === 'calling_gemini')) &&
+                    pipelineStage !== 'completed' &&
+                    pipelineStage !== 'failed';
                   return (
                     <li key={stage.key} className="flex items-center gap-2">
                       {isFailed ? (
@@ -564,6 +741,26 @@ export const UploadView: React.FC<UploadViewProps> = ({
                   );
                 })}
               </ol>
+              {preprocessNote && (
+                <p className="mt-2.5 font-mono text-[10px] text-[#7e8594]">{preprocessNote}</p>
+              )}
+              {lastTimings && (
+                <div className="mt-2 rounded border border-[#20242e] bg-[#0e1015] p-2 font-mono text-[10px] text-[#8c92a0] tabular-nums">
+                  Model: {lastTimings.modelUsed} ({lastTimings.thinkingLevel ?? 'default'})
+                  {lastTimings.cacheHit ? ' · CACHE HIT' : ''}
+                  {lastTimings.fallbackUsed ? ' · FALLBACK USED' : ''}
+                  <br />
+                  Total {(lastTimings.totalMs / 1000).toFixed(2)}s · Gemini {(lastTimings.geminiApiMs / 1000).toFixed(2)}s · Parse {lastTimings.parseMs}ms · Convert {lastTimings.canonicalConvertMs}ms · Validate {lastTimings.validateMs}ms
+                </div>
+              )}
+              {fallbackWarning && (
+                <div
+                  data-testid="upload-fallback-banner"
+                  className="mt-2 rounded border border-[#5f4b2a] bg-[#1e1810] p-2 text-[11px] leading-relaxed text-[#e6c585]"
+                >
+                  {fallbackWarning}
+                </div>
+              )}
               {lastSummary && pipelineStage !== 'failed' && (
                 <div className="mt-3 border-t border-[#20242e] pt-3">
                   <p className="text-[11px] leading-relaxed text-[#a5c7b4]">{lastSummary}</p>
@@ -642,6 +839,24 @@ export const UploadView: React.FC<UploadViewProps> = ({
                 <p className="font-mono text-[11px] text-[#8c92a0] tabular-nums">
                   {resolutionLabel(activePlan)} · Upload {activePlan.id} · {activePlan.mimeType}
                 </p>
+              )}
+              {isLegacyPrompt && (
+                <div
+                  data-testid="upload-legacy-banner"
+                  className="mt-2 flex flex-wrap items-center gap-2 rounded border border-[#4a3e25] bg-[#1a160f] px-2.5 py-1.5 text-[11px] text-[#e0c080]"
+                >
+                  <span>
+                    Saved with legacy extraction ({project.building.promptVersion ?? 'pre-v4'}).
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleAnalyzeActivePlan(true)}
+                    className="rounded border border-[#c9a25e]/60 bg-[#2a2114] px-2 py-0.5 text-[11px] font-medium text-[#f0d8a8] hover:border-[#c9a25e] disabled:opacity-50"
+                  >
+                    Re-Analyze with Helium
+                  </button>
+                </div>
               )}
             </div>
             {activePlan && activePlan.mimeType.startsWith('image/') && (

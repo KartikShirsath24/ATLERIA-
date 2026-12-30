@@ -101,6 +101,301 @@ export function isPointInPolygon(p: Point2D, polygon: Point2D[]): boolean {
   return inside;
 }
 
+/**
+ * Checks whether an axis-aligned rectangle (plus optional inset margin) sits cleanly
+ * inside an arbitrary polygon (handles L-shaped and concave rooms accurately).
+ */
+export function isRectInsidePolygon(
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  polygon: Point2D[],
+  margin = 0.05,
+): boolean {
+  if (polygon.length < 3) return false;
+  const x0 = minX - margin;
+  const x1 = maxX + margin;
+  const z0 = minZ - margin;
+  const z1 = maxZ + margin;
+  const mx = (x0 + x1) * 0.5;
+  const mz = (z0 + z1) * 0.5;
+  const testPts: Point2D[] = [
+    { x: x0, z: z0 },
+    { x: x1, z: z0 },
+    { x: x1, z: z1 },
+    { x: x0, z: z1 },
+    { x: mx, z: z0 },
+    { x: mx, z: z1 },
+    { x: x0, z: mz },
+    { x: x1, z: mz },
+    { x: mx, z: mz },
+  ];
+  return testPts.every((p) => isPointInPolygon(p, polygon));
+}
+
+/**
+ * Returns the 4 exact world-space corners of a rotated rectangular footprint (e.g. furniture).
+ */
+export function getRotatedRectCorners(
+  center: Point2D,
+  width: number,
+  depth: number,
+  rotation: number,
+): Point2D[] {
+  const hw = width * 0.5;
+  const hd = depth * 0.5;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const local: Array<[number, number]> = [
+    [-hw, -hd],
+    [hw, -hd],
+    [hw, hd],
+    [-hw, hd],
+  ];
+  return local.map(([lx, lz]) => ({
+    x: center.x + lx * cos - lz * sin,
+    z: center.z + lx * sin + lz * cos,
+  }));
+}
+
+export interface OBB2D {
+  center: Point2D;
+  width: number;
+  depth: number;
+  rotation: number; // radians around Y
+}
+
+export function signedPolygonArea(polygon: Point2D[]): number {
+  if (polygon.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    sum += a.x * b.z - b.x * a.z;
+  }
+  return sum * 0.5;
+}
+
+export function ensureCCW(polygon: Point2D[]): Point2D[] {
+  const copy = [...polygon];
+  if (signedPolygonArea(copy) < 0) copy.reverse();
+  return copy;
+}
+
+export function obbAxes(obb: OBB2D): { ax: Point2D; az: Point2D } {
+  const cos = Math.cos(obb.rotation);
+  const sin = Math.sin(obb.rotation);
+  return {
+    ax: { x: cos, z: sin },
+    az: { x: -sin, z: cos },
+  };
+}
+
+export function getOBBCorners(obb: OBB2D): Point2D[] {
+  return getRotatedRectCorners(obb.center, obb.width, obb.depth, obb.rotation);
+}
+
+export function getOBBAABB(obb: OBB2D): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const cs = getOBBCorners(obb);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const c of cs) {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.z < minZ) minZ = c.z;
+    if (c.z > maxZ) maxZ = c.z;
+  }
+  return { minX, maxX, minZ, maxZ };
+}
+
+export function pointInOBB(p: Point2D, obb: OBB2D, tolerance = 0): boolean {
+  const { ax, az } = obbAxes(obb);
+  const dx = p.x - obb.center.x;
+  const dz = p.z - obb.center.z;
+  const lx = dx * ax.x + dz * ax.z;
+  const lz = dx * az.x + dz * az.z;
+  return (
+    Math.abs(lx) <= obb.width * 0.5 + tolerance &&
+    Math.abs(lz) <= obb.depth * 0.5 + tolerance
+  );
+}
+
+export function distancePointToOBB(p: Point2D, obb: OBB2D): number {
+  const { ax, az } = obbAxes(obb);
+  const dx = p.x - obb.center.x;
+  const dz = p.z - obb.center.z;
+  const lx = Math.abs(dx * ax.x + dz * ax.z);
+  const lz = Math.abs(dx * az.x + dz * az.z);
+  const ox = Math.max(0, lx - obb.width * 0.5);
+  const oz = Math.max(0, lz - obb.depth * 0.5);
+  return Math.hypot(ox, oz);
+}
+
+function projectCornersOntoAxis(corners: Point2D[], axis: Point2D): [number, number] {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const c of corners) {
+    const p = c.x * axis.x + c.z * axis.z;
+    if (p < min) min = p;
+    if (p > max) max = p;
+  }
+  return [min, max];
+}
+
+/**
+ * Separating Axis Theorem (SAT) overlap test for two oriented rectangles (in metres).
+ * Returns whether they overlap beyond `tolerance` and the minimum penetration depth.
+ */
+export function obbOverlapSAT(
+  a: OBB2D,
+  b: OBB2D,
+  tolerance = 0,
+): { overlapping: boolean; penetrationDepth: number } {
+  const ca = getOBBCorners(a);
+  const cb = getOBBCorners(b);
+  const axesA = obbAxes(a);
+  const axesB = obbAxes(b);
+  const axes = [axesA.ax, axesA.az, axesB.ax, axesB.az];
+
+  let minPen = Infinity;
+  for (const axis of axes) {
+    const [aMin, aMax] = projectCornersOntoAxis(ca, axis);
+    const [bMin, bMax] = projectCornersOntoAxis(cb, axis);
+    const overlap = Math.min(aMax, bMax) - Math.max(aMin, bMin);
+    if (overlap <= tolerance) {
+      return { overlapping: false, penetrationDepth: 0 };
+    }
+    if (overlap < minPen) minPen = overlap;
+  }
+  return { overlapping: true, penetrationDepth: minPen };
+}
+
+function lineIntersectionXZ(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Point2D | null {
+  const d1x = a2.x - a1.x;
+  const d1z = a2.z - a1.z;
+  const d2x = b2.x - b1.x;
+  const d2z = b2.z - b1.z;
+  const denom = d1x * d2z - d1z * d2x;
+  if (Math.abs(denom) < 1e-9) return null;
+  const t = ((b1.x - a1.x) * d2z - (b1.z - a1.z) * d2x) / denom;
+  return { x: a1.x + d1x * t, z: a1.z + d1z * t };
+}
+
+function clipPolygonByEdge(poly: Point2D[], p1: Point2D, p2: Point2D): Point2D[] {
+  if (poly.length === 0) return [];
+  const ex = p2.x - p1.x;
+  const ez = p2.z - p1.z;
+  const inside = (p: Point2D) => ex * (p.z - p1.z) - ez * (p.x - p1.x) >= -1e-7;
+  const out: Point2D[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const cur = poly[i];
+    const nxt = poly[(i + 1) % poly.length];
+    const curIn = inside(cur);
+    const nxtIn = inside(nxt);
+    if (curIn) out.push(cur);
+    if (curIn !== nxtIn) {
+      const hit = lineIntersectionXZ(p1, p2, cur, nxt);
+      if (hit) out.push(hit);
+    }
+  }
+  return out;
+}
+
+/**
+ * Exact intersection area (m²) of two oriented rectangles via Sutherland-Hodgman clipping.
+ */
+export function obbIntersectionArea(a: OBB2D, b: OBB2D): number {
+  let poly = ensureCCW(getOBBCorners(a));
+  const clip = ensureCCW(getOBBCorners(b));
+  for (let i = 0; i < clip.length; i++) {
+    const p1 = clip[i];
+    const p2 = clip[(i + 1) % clip.length];
+    poly = clipPolygonByEdge(poly, p1, p2);
+    if (poly.length < 3) return 0;
+  }
+  return Math.abs(signedPolygonArea(poly));
+}
+
+/**
+ * Minimum Euclidean gap distance (m) between two oriented rectangles (0 if overlapping).
+ */
+export function obbGapDistance(a: OBB2D, b: OBB2D): number {
+  if (obbOverlapSAT(a, b, 0).overlapping) return 0;
+  const ca = getOBBCorners(a);
+  const cb = getOBBCorners(b);
+  let best = Infinity;
+  for (const p of ca) {
+    for (let i = 0; i < 4; i++) {
+      best = Math.min(best, pointToSegmentDistance(p, cb[i], cb[(i + 1) % 4]));
+    }
+  }
+  for (const p of cb) {
+    for (let i = 0; i < 4; i++) {
+      best = Math.min(best, pointToSegmentDistance(p, ca[i], ca[(i + 1) % 4]));
+    }
+  }
+  return Number.isFinite(best) ? best : 0;
+}
+
+/**
+ * Detects crossing or touching intersections between two line segments in X/Z space.
+ */
+export function segmentsIntersectInclusive(
+  a1: Point2D,
+  a2: Point2D,
+  b1: Point2D,
+  b2: Point2D,
+  eps = 1e-6,
+): boolean {
+  const d1x = a2.x - a1.x;
+  const d1z = a2.z - a1.z;
+  const d2x = b2.x - b1.x;
+  const d2z = b2.z - b1.z;
+  const denom = d1x * d2z - d1z * d2x;
+  if (Math.abs(denom) < 1e-9) return false;
+  const bx = b1.x - a1.x;
+  const bz = b1.z - a1.z;
+  const t = (bx * d2z - bz * d2x) / denom;
+  const u = (bx * d1z - bz * d1x) / denom;
+  return t >= -eps && t <= 1 + eps && u >= -eps && u <= 1 + eps;
+}
+
+/**
+ * Accurate polygon containment for an oriented rectangle (handles rotated items
+ * and concave/L-shaped rooms). Requires every shrunk corner inside the polygon
+ * AND zero edge crossings against any room boundary wall.
+ */
+export function obbInsidePolygon(
+  obb: OBB2D,
+  polygon: Point2D[],
+  tolerance = 0.015,
+): boolean {
+  if (polygon.length < 3) return false;
+  const shrunk: OBB2D = {
+    center: obb.center,
+    width: Math.max(0.02, obb.width - tolerance * 2),
+    depth: Math.max(0.02, obb.depth - tolerance * 2),
+    rotation: obb.rotation,
+  };
+  const corners = getOBBCorners(shrunk);
+  if (!corners.every((c) => isPointInPolygon(c, polygon))) return false;
+  for (let i = 0; i < 4; i++) {
+    const e1 = corners[i];
+    const e2 = corners[(i + 1) % 4];
+    for (let j = 0; j < polygon.length; j++) {
+      const w1 = polygon[j];
+      const w2 = polygon[(j + 1) % polygon.length];
+      if (segmentsProperlyIntersect(e1, e2, w1, w2, 0.005)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function segmentsProperlyIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D, eps = 0.04): boolean {
   const orient = (p: Point2D, q: Point2D, r: Point2D) =>
     (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
@@ -240,6 +535,217 @@ export function computeWallSegments(wall: Wall, openings: Opening[]): WallSegmen
   return pieces;
 }
 
+export interface OpeningWorldSegment {
+  center: Point2D;
+  start: Point2D;
+  end: Point2D;
+  ux: number;
+  uz: number;
+  nx: number;
+  nz: number;
+  clampedOffset: number;
+  wallLength: number;
+}
+
+/**
+ * Resolves an opening's exact world-space jamb segment, center, wall tangent, and perpendicular normal.
+ */
+export function getOpeningWorldSegment(wall: Wall, op: Opening): OpeningWorldSegment | null {
+  const len = wallLength(wall);
+  if (len < 0.05) return null;
+  const ux = (wall.end.x - wall.start.x) / len;
+  const uz = (wall.end.z - wall.start.z) / len;
+  const nx = -uz;
+  const nz = ux;
+  const half = Math.min(op.width * 0.5, Math.max(0.05, len * 0.5 - 0.05));
+  const clampedOffset = Math.max(half + 0.05, Math.min(len - half - 0.05, op.offsetAlongWall));
+  const cx = wall.start.x + ux * clampedOffset;
+  const cz = wall.start.z + uz * clampedOffset;
+  return {
+    center: { x: cx, z: cz },
+    start: { x: cx - ux * half, z: cz - uz * half },
+    end: { x: cx + ux * half, z: cz + uz * half },
+    ux,
+    uz,
+    nx,
+    nz,
+    clampedOffset,
+    wallLength: len,
+  };
+}
+
+/**
+ * Computes the bounding clearance box around a doorway covering its width and walking/swing depth.
+ */
+export function getDoorClearanceRect(
+  wall: Wall,
+  op: Opening,
+  swingDepth?: number,
+): { minX: number; maxX: number; minZ: number; maxZ: number } | null {
+  const seg = getOpeningWorldSegment(wall, op);
+  if (!seg) return null;
+  const depth =
+    swingDepth ??
+    (op.type === 'door' ? Math.max(0.85, Math.min(1.15, op.width * 0.95)) : op.type === 'sliding_door' ? 0.65 : 0.6);
+  const sidePad = 0.08;
+  const pts: Point2D[] = [];
+  for (const s of [-sidePad, sidePad]) {
+    const ax = seg.start.x + seg.ux * s;
+    const az = seg.start.z + seg.uz * s;
+    const bx = seg.end.x - seg.ux * s;
+    const bz = seg.end.z - seg.uz * s;
+    pts.push(
+      { x: ax + seg.nx * depth, z: az + seg.nz * depth },
+      { x: ax - seg.nx * depth, z: az - seg.nz * depth },
+      { x: bx + seg.nx * depth, z: bz + seg.nz * depth },
+      { x: bx - seg.nx * depth, z: bz - seg.nz * depth },
+    );
+  }
+  return {
+    minX: Math.min(...pts.map((p) => p.x)),
+    maxX: Math.max(...pts.map((p) => p.x)),
+    minZ: Math.min(...pts.map((p) => p.z)),
+    maxZ: Math.max(...pts.map((p) => p.z)),
+  };
+}
+
+/**
+ * Resolves the unit normal pointing into a specific room (if provided) from an opening's wall segment.
+ */
+export function resolveOpeningInwardNormal(
+  wall: Wall,
+  op: Opening,
+  room?: Room,
+): { nx: number; nz: number } | null {
+  const seg = getOpeningWorldSegment(wall, op);
+  if (!seg) return null;
+  if (room) {
+    const probe = Math.max(0.22, wall.thickness + 0.1);
+    const inPos = isPointInPolygon(
+      { x: seg.center.x + seg.nx * probe, z: seg.center.z + seg.nz * probe },
+      room.boundary,
+    );
+    const inNeg = isPointInPolygon(
+      { x: seg.center.x - seg.nx * probe, z: seg.center.z - seg.nz * probe },
+      room.boundary,
+    );
+    if (inPos && !inNeg) return { nx: seg.nx, nz: seg.nz };
+    if (inNeg && !inPos) return { nx: -seg.nx, nz: -seg.nz };
+  }
+  return { nx: seg.nx, nz: seg.nz };
+}
+
+/**
+ * Oriented conservative swing square (width × width) on the inward side of a hinged door.
+ * Returns null for outward-swinging, sliding, archway, or window openings.
+ */
+export function getOrientedDoorSwingOBB(
+  wall: Wall,
+  op: Opening,
+  room?: Room,
+): OBB2D | null {
+  if (op.type !== 'door') return null;
+  if (
+    op.direction === 'outward_left' ||
+    op.direction === 'outward_right' ||
+    op.direction === 'sliding' ||
+    op.direction === 'fixed' ||
+    op.direction === 'none'
+  ) {
+    return null;
+  }
+  const seg = getOpeningWorldSegment(wall, op);
+  const norm = resolveOpeningInwardNormal(wall, op, room);
+  if (!seg || !norm) return null;
+  // Use slightly trimmed swing depth (0.85 * width, min 0.65m) when checking furniture conflicts
+  // to stay realistic with Alteria's door clearance tolerance while preserving full swing arc.
+  const swingDepth = Math.max(0.65, Math.min(1.15, op.width));
+  return {
+    center: {
+      x: seg.center.x + norm.nx * (swingDepth * 0.5),
+      z: seg.center.z + norm.nz * (swingDepth * 0.5),
+    },
+    width: op.width,
+    depth: swingDepth,
+    rotation: Math.atan2(seg.uz, seg.ux),
+  };
+}
+
+/**
+ * Oriented walking clearance strip immediately inside a doorway/archway/sliding door.
+ */
+export function getOrientedDoorwayStripOBB(
+  wall: Wall,
+  op: Opening,
+  depth = 0.9,
+  room?: Room,
+): OBB2D | null {
+  if (op.type !== 'door' && op.type !== 'sliding_door' && op.type !== 'archway' && op.type !== 'gate') {
+    return null;
+  }
+  const seg = getOpeningWorldSegment(wall, op);
+  const norm = resolveOpeningInwardNormal(wall, op, room);
+  if (!seg || !norm) return null;
+  return {
+    center: {
+      x: seg.center.x + norm.nx * (depth * 0.5),
+      z: seg.center.z + norm.nz * (depth * 0.5),
+    },
+    width: op.width,
+    depth,
+    rotation: Math.atan2(seg.uz, seg.ux),
+  };
+}
+
+/**
+ * Returns a walkable anchor point inside the room just past an opening.
+ */
+export function getOpeningAccessPoint(
+  wall: Wall,
+  op: Opening,
+  room: Room,
+  inset = 0.45,
+): Point2D | null {
+  const seg = getOpeningWorldSegment(wall, op);
+  const norm = resolveOpeningInwardNormal(wall, op, room);
+  if (!seg || !norm) return null;
+  return {
+    x: seg.center.x + norm.nx * inset,
+    z: seg.center.z + norm.nz * inset,
+  };
+}
+
+/**
+ * Computes a guaranteed-inside anchor point for any simple polygon (handles concave/L-shaped rooms).
+ */
+export function getPolygonInteriorPoint(polygon: Point2D[]): Point2D {
+  const b = computeRoomBounds(polygon);
+  const center = { x: b.centerX, z: b.centerZ };
+  if (isPointInPolygon(center, polygon)) return center;
+  // Grid sample inside bounds and pick interior point farthest from boundary edges
+  let best = center;
+  let bestDist = -1;
+  const steps = 8;
+  for (let ix = 1; ix < steps; ix++) {
+    for (let iz = 1; iz < steps; iz++) {
+      const pt = {
+        x: b.minX + (ix / steps) * b.width,
+        z: b.minZ + (iz / steps) * b.depth,
+      };
+      if (!isPointInPolygon(pt, polygon)) continue;
+      let minEdge = Infinity;
+      for (let i = 0; i < polygon.length; i++) {
+        minEdge = Math.min(minEdge, pointToSegmentDistance(pt, polygon[i], polygon[(i + 1) % polygon.length]));
+      }
+      if (minEdge > bestDist) {
+        bestDist = minEdge;
+        best = pt;
+      }
+    }
+  }
+  return best;
+}
+
 export function recalculateBuildingFootprint(building: CanonicalBuilding): { width: number; depth: number } {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -312,10 +818,16 @@ export function applyScaleCalibration(
     ...floor,
     rooms: floor.rooms.map((room) => {
       const boundary = room.boundary.map(scalePt);
+      const b = computeRoomBounds(boundary);
       return {
         ...room,
         boundary,
         area: Number(computePolygonArea(boundary).toFixed(2)),
+        dimensions: {
+          width: Number(b.width.toFixed(2)),
+          depth: Number(b.depth.toFixed(2)),
+        },
+        dimensionsEstimated: false,
         source: room.source === 'unknown' ? 'inferred' : room.source,
       };
     }),
@@ -327,11 +839,16 @@ export function applyScaleCalibration(
         Math.max(0.1, Math.min(0.45, wall.thickness * (0.5 + 0.5 * scale))).toFixed(3),
       ),
     })),
-    openings: floor.openings.map((op) => ({
-      ...op,
-      offsetAlongWall: Number((op.offsetAlongWall * scale).toFixed(3)),
-      width: Number(Math.max(0.5, Math.min(4.5, op.width * scale)).toFixed(3)),
-    })),
+    openings: floor.openings.map((op) => {
+      const isHingedDoor = op.type === 'door';
+      const minW = isHingedDoor ? 0.75 : op.type === 'vent' ? 0.45 : 0.6;
+      const maxW = isHingedDoor ? 1.35 : 4.5;
+      return {
+        ...op,
+        offsetAlongWall: Number((op.offsetAlongWall * scale).toFixed(3)),
+        width: Number(Math.max(minW, Math.min(maxW, op.width * scale)).toFixed(3)),
+      };
+    }),
     staircases: floor.staircases.map((st) => ({
       ...st,
       position: scalePt(st.position),
