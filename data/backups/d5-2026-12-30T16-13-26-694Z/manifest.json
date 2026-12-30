@@ -1,0 +1,42 @@
+{
+  "phase": "D.5",
+  "createdAt": "2026-12-30T16:13:26.701Z",
+  "backupDir": "data/backups/d5-2026-12-30T16-13-26-694Z",
+  "originalFiles": {
+    "data/projects.json": {
+      "bytes": 245446,
+      "sha256": "1c7c16a6398327193477c1cf9e11cf0286505e118e829eef3d0898c90e247511"
+    },
+    "data/analysis_cache.json": {
+      "bytes": 13625,
+      "sha256": "0371bb0f4b6d39ea0343b9e3cd06096e8e72fdbaae3ad642b867948199bc25d6"
+    },
+    "data/render_jobs.json": {
+      "bytes": 2,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  },
+  "snapshots": {
+    "proj-90dce90f": {
+      "file": "proj-90dce90f.json",
+      "bytes": 72624,
+      "sha256": "3a2fa4d5f9cec557a2f58ea7df67a382781d8d9932abf4614d2d1a5ae2a9b0fe",
+      "revisionId": "rev-1-54f2d3",
+      "checksum": "54f2d3c3"
+    },
+    "proj-a419ac1c": {
+      "file": "proj-a419ac1c.json",
+      "bytes": 45412,
+      "sha256": "56d11e0e735e782d9d3f708d6061778a1339e4ee5306f290665dff1d247b7bc0",
+      "revisionId": "rev-1-4167d7",
+      "checksum": "4167d7c5"
+    },
+    "alteria-test-001": {
+      "file": "alteria-test-001.json",
+      "bytes": 111458,
+      "sha256": "3391dec491beb21987c5e03765a09260422b90d53a2653942ef77f45148c9947",
+      "revisionId": null,
+      "checksum": "573cb9aa"
+    }
+  }
+}

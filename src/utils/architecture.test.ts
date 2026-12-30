@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   applyScaleCalibration,
+  clampOpeningOffset,
   classifyWallOverlap,
   computePolygonArea,
   computeRoomInteriorOverlapArea,
@@ -35,11 +37,13 @@ import {
   deduplicateRoomNames,
   normalizeAnalysisFloors,
   rebuildLegacyBuildingGeometry,
+  sanitizeRoomBoundary,
 } from './aiToCanonical';
 import {
   clipStairHoleToPolygon,
   computeWallEndpointExtensions,
   getOpenBalconyEdges,
+  getStairWorldBounds,
   resolveExteriorNormalSign,
 } from '../engine/buildingBuilder';
 import { verifyBuiltScene } from '../engine/sceneVerifier';
@@ -2142,5 +2146,1015 @@ test('Phase A: buildAtomicWallsFromRooms does not classify interior walls inside
   assert.equal(bedroomEastOuter.isExternal, true);
 });
 
+// ──────────────────────────────────────────────────────────────────────────
+// Phase C: Comprehensive Regression Coverage (Gaps Across A–E)
+// ──────────────────────────────────────────────────────────────────────────
+
+test('Phase C [A]: wall diagnostics emit MICRO_WALL, UNCONNECTED_WALL, and WALL_INTERSECTION with entityIds and measurements', () => {
+  const bldg = buildSeedTwoFloorBuilding();
+  const floor = bldg.floors[0];
+  floor.walls.push(
+    {
+      id: 'pc-micro-wall',
+      floorId: floor.id,
+      start: { x: 20, z: 20 },
+      end: { x: 20.04, z: 20 },
+      thickness: 0.14,
+      height: 3.1,
+      isExternal: false,
+      materialId: 'mat-paint-ivory-int',
+      openingIds: [],
+      confidence: 0.5,
+      source: 'inferred',
+    },
+    {
+      id: 'pc-cross-a',
+      floorId: floor.id,
+      start: { x: 22, z: 20 },
+      end: { x: 26, z: 24 },
+      thickness: 0.14,
+      height: 3.1,
+      isExternal: false,
+      materialId: 'mat-paint-ivory-int',
+      openingIds: [],
+      confidence: 0.8,
+      source: 'inferred',
+    },
+    {
+      id: 'pc-cross-b',
+      floorId: floor.id,
+      start: { x: 22, z: 24 },
+      end: { x: 26, z: 20 },
+      thickness: 0.14,
+      height: 3.1,
+      isExternal: false,
+      materialId: 'mat-paint-ivory-int',
+      openingIds: [],
+      confidence: 0.8,
+      source: 'inferred',
+    },
+  );
+
+  const report = validateArchitecture(bldg);
+
+  const micro = report.issues.find((i) => i.code === 'MICRO_WALL' && i.entityId === 'pc-micro-wall');
+  assert.ok(micro, 'Expected MICRO_WALL diagnostic');
+  assert.deepEqual(micro.entityIds, ['pc-micro-wall']);
+  assert.ok((micro.measurements?.wallLengthMeters ?? 1) < 0.08);
+
+  const unconnected = report.issues.filter((i) => i.code === 'UNCONNECTED_WALL' && i.entityId === 'pc-cross-a');
+  assert.equal(unconnected.length, 2, 'Expected both endpoints of pc-cross-a to be flagged unconnected');
+
+  const crossing = report.issues.find(
+    (i) => i.code === 'WALL_INTERSECTION' && i.entityIds?.includes('pc-cross-a') && i.entityIds?.includes('pc-cross-b'),
+  );
+  assert.ok(crossing, 'Expected WALL_INTERSECTION diagnostic');
+  assert.equal(crossing.severity, 'warning');
+});
+
+test('Phase C [B]: concave L-on-L overlap, CW/CCW winding invariance, and INVALID_ROOM_POLYGON diagnostics', () => {
+  // L1 occupies [0,6]x[0,6] minus upper-right notch [3,6]x[0,3]
+  const lA = [
+    { x: 0, z: 0 },
+    { x: 3, z: 0 },
+    { x: 3, z: 3 },
+    { x: 6, z: 3 },
+    { x: 6, z: 6 },
+    { x: 0, z: 6 },
+  ];
+  // L2 occupies [3,9]x[0,6] minus lower-left notch [3,6]x[3,6] -> only touches L1 along shared edges!
+  const lBInterlocking = [
+    { x: 3, z: 0 },
+    { x: 9, z: 0 },
+    { x: 9, z: 6 },
+    { x: 6, z: 6 },
+    { x: 6, z: 3 },
+    { x: 3, z: 3 },
+  ];
+  // Interlocking concave L-shapes share zero interior area regardless of CW/CCW winding
+  assert.equal(computeRoomInteriorOverlapArea(lA, lBInterlocking).areaSqm, 0);
+  assert.equal(computeRoomInteriorOverlapArea(lA, lBInterlocking).isMeaningful, false);
+  assert.equal(computeRoomInteriorOverlapArea([...lA].reverse(), [...lBInterlocking].reverse()).areaSqm, 0);
+
+  // Shifted L2 by -1m in X creates exact overlap: [2,3]x[0,3] (3 m²) + [5,6]x[3,6] (3 m²) = 6 m²
+  const lBOverlapping = lBInterlocking.map((p) => ({ x: p.x - 1, z: p.z }));
+  const ovCCW = computeRoomInteriorOverlapArea(lA, lBOverlapping);
+  const ovCW = computeRoomInteriorOverlapArea([...lA].reverse(), [...lBOverlapping].reverse());
+  assert.equal(ovCCW.isMeaningful, true);
+  assert.equal(ovCCW.areaSqm, 6);
+  assert.equal(ovCW.areaSqm, 6);
+
+  // Degenerate room polygon (< 0.25 m²) emits INVALID_ROOM_POLYGON
+  const bldg = buildSeedTwoFloorBuilding();
+  bldg.floors[0].rooms.push({
+    id: 'pc-degen-room',
+    name: 'Degenerate Sliver',
+    type: 'other',
+    floorId: bldg.floors[0].id,
+    boundary: [
+      { x: 0, z: 0 },
+      { x: 0.2, z: 0 },
+      { x: 0.2, z: 0.2 },
+    ],
+    area: 0.02,
+    height: 3.1,
+    connectedRooms: [],
+    floorMaterialId: 'mat-marble-ivory',
+    wallMaterialId: 'mat-paint-ivory-int',
+    confidence: 0.4,
+    source: 'unknown',
+  });
+  const report = validateArchitecture(bldg);
+  const invalidPoly = report.issues.find((i) => i.code === 'INVALID_ROOM_POLYGON' && i.roomId === 'pc-degen-room');
+  assert.ok(invalidPoly, 'Expected INVALID_ROOM_POLYGON diagnostic');
+  assert.equal(invalidPoly.severity, 'error');
+  assert.equal(invalidPoly.measurements?.vertexCount, 3);
+});
+
+test('Phase C [C]: opening diagnostics cover missing wall, out-of-bounds, head height, overlapping openings, and corner clamping', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Opening Regression Test',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 5, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Main Door', roomName: 'Living', side: 'north', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-pc-openings',
+  );
+  const floor = bldg.floors[0];
+  const hostWall = floor.walls.find((w) => w.id === floor.openings[0].wallId)!;
+
+  floor.openings.push(
+    {
+      id: 'pc-op-missing-wall',
+      floorId: floor.id,
+      wallId: 'non-existent-wall',
+      type: 'door',
+      offsetAlongWall: 1.0,
+      width: 0.9,
+      height: 2.1,
+      sillHeight: 0,
+      direction: 'inward_right',
+      confidence: 0.8,
+      source: 'inferred',
+      label: 'Ghost Wall Door',
+    },
+    {
+      id: 'pc-op-oob',
+      floorId: floor.id,
+      wallId: hostWall.id,
+      type: 'window',
+      offsetAlongWall: 0.1,
+      width: 1.2,
+      height: 1.2,
+      sillHeight: 0.9,
+      direction: 'fixed',
+      confidence: 0.8,
+      source: 'inferred',
+      label: 'Corner Window',
+    },
+    {
+      id: 'pc-op-head-high',
+      floorId: floor.id,
+      wallId: hostWall.id,
+      type: 'window',
+      offsetAlongWall: 3.1, // overlaps Main Door (center 3.0, width 1.0) and exceeds ceiling height
+      width: 0.8,
+      height: 2.4,
+      sillHeight: 1.0,
+      direction: 'fixed',
+      confidence: 0.8,
+      source: 'inferred',
+      label: 'Too-Tall Window',
+    },
+  );
+
+  // Corner-adjacent opening clamping in computeWallSegments must yield valid positive pieces without NaNs
+  const segs = computeWallSegments(hostWall, [floor.openings.find((o) => o.id === 'pc-op-oob')!]);
+  assert.ok(segs.length > 0);
+  for (const s of segs) {
+    assert.ok(Number.isFinite(s.startOffset) && Number.isFinite(s.endOffset));
+    assert.ok(s.endOffset > s.startOffset);
+    assert.ok(s.topY > s.bottomY);
+  }
+
+  const report = validateArchitecture(bldg);
+  assert.ok(report.issues.some((i) => i.code === 'OPENING_MISSING_WALL' && i.entityId === 'pc-op-missing-wall'));
+  assert.ok(report.issues.some((i) => i.code === 'OPENING_OUT_OF_BOUNDS' && i.entityId === 'pc-op-oob'));
+  assert.ok(report.issues.some((i) => i.code === 'OPENING_HEAD_HEIGHT_EXCEEDED' && i.entityId === 'pc-op-head-high'));
+  assert.ok(report.issues.some((i) => i.code === 'OVERLAPPING_OPENINGS' && i.entityIds?.includes('pc-op-head-high')));
+});
+
+test('Phase C [D]: multi-floor diagnostics emit staircase size mismatch, missing paired level, misalignment, and floor misalignment', () => {
+  const bldg = buildSeedTwoFloorBuilding();
+  // Case 1: staircase size mismatch
+  bldg.floors[1].staircases[0] = {
+    ...bldg.floors[1].staircases[0],
+    width: bldg.floors[0].staircases[0].width + 0.6,
+  };
+  let report = validateArchitecture(bldg);
+  const sizeIssue = report.issues.find((i) => i.code === 'STAIRCASE_SIZE_MISMATCH');
+  assert.ok(sizeIssue, 'Expected STAIRCASE_SIZE_MISMATCH');
+  assert.ok((sizeIssue.measurements?.sizeDeltaMeters ?? 0) >= 0.59);
+
+  // Case 2: misaligned staircase & misaligned upper floor footprint
+  bldg.floors[1].staircases[0] = {
+    ...bldg.floors[0].staircases[0],
+    id: 'ff-stair-shifted',
+    position: { x: bldg.floors[0].staircases[0].position.x + 1.2, z: bldg.floors[0].staircases[0].position.z },
+  };
+  bldg.floors[1].rooms = bldg.floors[1].rooms.map((r) => ({
+    ...r,
+    boundary: r.boundary.map((p) => ({ x: p.x + 2.8, z: p.z })),
+  }));
+  report = validateArchitecture(bldg);
+  assert.ok(report.issues.some((i) => i.code === 'STAIRCASE_MISALIGNED'));
+  const floorMisalign = report.issues.find((i) => i.code === 'FLOOR_MISALIGNMENT');
+  assert.ok(floorMisalign, 'Expected FLOOR_MISALIGNMENT');
+  assert.equal(floorMisalign.severity, 'error');
+  assert.ok((floorMisalign.measurements?.shiftXMeters ?? 0) >= 2.5);
+
+  // Case 3: missing paired staircase on upper floor
+  bldg.floors[1].staircases = [];
+  report = validateArchitecture(bldg);
+  assert.ok(report.issues.some((i) => i.code === 'STAIRCASE_MISSING_PAIRED_LEVEL'));
+});
+
+test('Phase C [E]: saved projects in data/projects.json load, enrich, and validate read-only without mutation', () => {
+  const filePath = 'data/projects.json';
+  const before = fs.readFileSync(filePath, 'utf8');
+  const projects = JSON.parse(before) as Array<{ id: string; name: string; building: ReturnType<typeof buildSeedTwoFloorBuilding> }>;
+  const ids = projects.map((p) => p.id);
+  assert.ok(ids.includes('proj-90dce90f'));
+  assert.ok(ids.includes('proj-a419ac1c'));
+  assert.ok(ids.includes('alteria-test-001'));
+
+  for (const proj of projects) {
+    const snap = JSON.stringify(proj.building);
+    const enriched = enrichBuildingRelationships(proj.building);
+    assert.equal(JSON.stringify(proj.building), snap, `enrichBuildingRelationships must not mutate ${proj.id}`);
+    assert.ok(enriched.floors.length >= 1);
+
+    const report = validateArchitecture(proj.building);
+    assert.equal(JSON.stringify(proj.building), snap, `validateArchitecture must not mutate ${proj.id}`);
+    assert.equal(report.errorCount + report.warningCount + report.infoCount, report.issues.length);
+    for (const iss of report.issues) {
+      assert.ok(iss.id && iss.severity && iss.category && iss.message && iss.suggestion);
+    }
+  }
+
+  const after = fs.readFileSync(filePath, 'utf8');
+  assert.equal(after, before, 'data/projects.json must remain byte-for-byte unchanged');
+});
+
+test('Phase C [Reuse]: enrichBuildingRelationships derives room connectivity from classifySharedRoomBoundaries accurately', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Boundary Reuse Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Foyer', type: 'foyer', x: 0, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Lounge', type: 'living', x: 4, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Bath', type: 'bathroom', x: 0, z: 4, width: 4, depth: 3, confidence: 0.95, source: 'detected' },
+            { name: 'Store', type: 'utility', x: 4, z: 4, width: 4, depth: 3, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Entry', roomName: 'Foyer', side: 'west', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+            { type: 'archway', roomName: 'Foyer', connectsToRoom: 'Lounge', side: 'east', offsetRatio: 0.5, width: 1.6, confidence: 0.95, source: 'detected' },
+            { type: 'door', roomName: 'Foyer', connectsToRoom: 'Bath', side: 'south', offsetRatio: 0.5, width: 0.85, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-pc-boundary-reuse',
+  );
+  const floor = bldg.floors[0];
+  // Open up Lounge <-> Store boundary by removing the dividing wall segment
+  floor.walls = floor.walls.filter(
+    (w) => !(Math.abs(w.start.z - 4) < 0.05 && Math.abs(w.end.z - 4) < 0.05 && Math.min(w.start.x, w.end.x) >= 3.95),
+  );
+  const enriched = enrichBuildingRelationships(bldg);
+  const ef = enriched.floors[0];
+  const byName = (n: string) => ef.rooms.find((r) => r.name === n)!;
+
+  assert.ok(byName('Foyer').connectedRooms.includes(byName('Lounge').id), 'archway_passage connects Foyer <-> Lounge');
+  assert.ok(byName('Foyer').connectedRooms.includes(byName('Bath').id), 'door_passage connects Foyer <-> Bath');
+  assert.ok(byName('Lounge').connectedRooms.includes(byName('Store').id), 'open_boundary connects Lounge <-> Store');
+  assert.ok(!byName('Bath').connectedRooms.includes(byName('Store').id), 'solid_wall must keep Bath and Store disconnected');
+});
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase B: AI Extraction & Canonical Conversion Improvements
+// ──────────────────────────────────────────────────────────────────────────
+
+test('Phase B: sanitizeRoomBoundary strips duplicate/closing/non-finite vertices and preserves concave L-shape corners', () => {
+  const dirtyL = [
+    { x: 0, z: 0 },
+    { x: 0.005, z: 0.005 }, // near-duplicate sequential
+    { x: Number.NaN, z: 2 }, // non-finite
+    { x: 6, z: 0 },
+    { x: 6, z: 3 },
+    { x: 3, z: 3 }, // concave inner corner
+    { x: 3, z: 6 },
+    { x: 0, z: 6 },
+    { x: 0, z: 0.004 }, // closing duplicate
+  ];
+  const clean = sanitizeRoomBoundary(dirtyL);
+  assert.equal(clean.length, 6, 'Expected 6 unique L-shape vertices');
+  assert.deepEqual(clean, [
+    { x: 0, z: 0 },
+    { x: 6, z: 0 },
+    { x: 6, z: 3 },
+    { x: 3, z: 3 },
+    { x: 3, z: 6 },
+    { x: 0, z: 6 },
+  ]);
+  // Concave polygon area = 6*3 + 3*3 = 27 m²
+  assert.ok(Math.abs(computePolygonArea(clean) - 27) < 1e-6);
+
+  // Too few valid vertices returns []
+  assert.deepEqual(sanitizeRoomBoundary([{ x: 0, z: 0 }, { x: 1, z: 0 }]), []);
+});
+
+test('Phase B: opening wall scoring prefers shared walls and penalizes mismatched compass side when connectsToRoom is omitted', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Shared Wall Scoring Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Hall', type: 'corridor', x: 0, z: 0, width: 4, depth: 3, confidence: 0.9, source: 'detected' },
+            { name: 'Study', type: 'other', x: 4, z: 0, width: 4, depth: 3, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            // Intentionally omit connectsToRoom; side='east' on Hall MUST land on shared wall x=4, not exterior x=0/z=0/z=3
+            { type: 'door', label: 'Hall-Study Door', roomName: 'Hall', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-pb-shared-wall-score',
+  );
+  const floor = bldg.floors[0];
+  const door = floor.openings.find((o) => o.label === 'Hall-Study Door');
+  assert.ok(door, 'Expected Hall-Study Door opening');
+  const hostWall = floor.walls.find((w) => w.id === door.wallId);
+  assert.ok(hostWall, 'Expected host wall for door');
+  assert.ok(Math.abs(hostWall.start.x - 4) < 0.05 && Math.abs(hostWall.end.x - 4) < 0.05, 'Door must bind to shared wall at x=4');
+  assert.equal(hostWall.isExternal, false, 'Shared interior door must sit on an internal wall');
+});
+
+test('Phase B: ground-floor fallback promotes one exterior door to isEntrance with reviewRequired without inventing doors', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Entrance Fallback Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 5, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Kitchen', type: 'kitchen', x: 5, z: 0, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            // Omit both isEntrance and "front/main/entry" keywords so the fallback path executes
+            { type: 'door', label: 'Living Exterior Door', roomName: 'Living', connectsToRoom: 'exterior', side: 'south', offsetRatio: 0.5, width: 1.0, confidence: 0.9, source: 'detected' },
+            { type: 'door', label: 'Side Service', roomName: 'Kitchen', side: 'east', offsetRatio: 0.5, width: 0.85, confidence: 0.8, source: 'detected' },
+            { type: 'door', label: 'Living-Kitchen', roomName: 'Living', connectsToRoom: 'Kitchen', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+            { type: 'window', label: 'Entry Closet Window', roomName: 'Living', side: 'west', offsetRatio: 0.3, width: 0.9, confidence: 0.8, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-pb-entrance-fallback',
+  );
+  const floor = bldg.floors[0];
+  assert.equal(floor.openings.length, 4, 'Must not invent extra openings');
+  const closetWin = floor.openings.find((o) => o.label === 'Entry Closet Window')!;
+  assert.equal(closetWin.isEntrance, false, 'Window labeled Entry Closet Window must not be tagged as an entrance');
+  const entrances = floor.openings.filter((o) => o.isEntrance);
+  assert.equal(entrances.length, 1, 'Exactly one exterior door should be promoted to entrance');
+  assert.equal(entrances[0].label, 'Living Exterior Door', 'Living-room exterior door should be chosen over kitchen side door');
+  assert.equal(entrances[0].reviewRequired, true, 'Promoted entrance must be flagged reviewRequired');
+});
+
+test('Phase B: elongated footprint (>2.6:1) appends aspect-ratio caution to calibration.warningMessage without mutating room geometry', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Elongated Footprint Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'No explicit scale bar detected.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Bay 1', type: 'living', x: 0, z: 0, width: 7, depth: 2.5, confidence: 0.9, source: 'detected' },
+            { name: 'Bay 2', type: 'bedroom', x: 7, z: 0, width: 7, depth: 2.5, confidence: 0.9, source: 'detected' },
+            { name: 'Bay 3', type: 'kitchen', x: 14, z: 0, width: 3.5, depth: 2.5, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-pb-aspect-warning',
+  );
+  const floor = bldg.floors[0];
+  assert.ok(bldg.calibration.warningMessage, 'Expected calibration.warningMessage');
+  assert.match(bldg.calibration.warningMessage, /elongated/i);
+  assert.match(bldg.calibration.warningMessage, /7\.00:1/);
+  // Room dimensions must remain untouched (no automatic rescaling/repair)
+  const bay1 = floor.rooms.find((r) => r.name === 'Bay 1')!;
+  const bay3 = floor.rooms.find((r) => r.name === 'Bay 3')!;
+  assert.equal(bay1.dimensions?.width, 7);
+  assert.equal(bay1.dimensions?.depth, 2.5);
+  assert.equal(bay3.dimensions?.width, 3.5);
+});
+
+test('Phase B: autoFurnishFloor keeps staircase landing clear and contextually furnishes Study rooms (type: other)', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Stair & Study Furnish Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: true,
+          rooms: [
+            { name: 'Study', type: 'other', x: 0, z: 0, width: 3.8, depth: 3.6, confidence: 0.9, source: 'detected' },
+            { name: 'Stair Hall', type: 'corridor', x: 3.8, z: 0, width: 4.0, depth: 4.0, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Entry', roomName: 'Stair Hall', side: 'south', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.9, source: 'detected' },
+            { type: 'door', label: 'Study Door', roomName: 'Study', connectsToRoom: 'Stair Hall', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+            { type: 'window', label: 'Study Win', roomName: 'Study', side: 'west', offsetRatio: 0.5, width: 1.4, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-pb-furnish-stair-study',
+  );
+  const floor = bldg.floors[0];
+  // Place a staircase directly inside Stair Hall
+  floor.staircases = [
+    {
+      id: 'stair-pb-1',
+      floorId: floor.id,
+      position: { x: 4.5, z: 0.8 },
+      width: 1.2,
+      length: 2.6,
+      rotation: 0,
+      riserHeight: 0.175,
+      treadDepth: 0.28,
+      stepsCount: 14,
+      style: 'straight',
+      materialId: 'mat-wood-oak',
+      railingMaterialId: 'mat-metal-black',
+      confidence: 0.9,
+      source: 'detected',
+    },
+  ];
+  const furnished = autoFurnishFloor(floor);
+  const studyRoom = floor.rooms.find((r) => r.name === 'Study')!;
+  const studyItems = furnished.filter((f) => f.roomId === studyRoom.id);
+  assert.ok(studyItems.some((f) => f.assetId === 'asset-desk'), 'Study (type: other) should receive a desk');
+  assert.ok(studyItems.some((f) => f.assetId === 'asset-floor-lamp'), 'Sufficiently large Study should also receive a floor lamp');
+
+  // Verify no furnished item encroaches on the staircase footprint + 0.35m landing pad
+  const pad = 0.35;
+  const s = floor.staircases[0];
+  for (const item of furnished) {
+    const hw = 0.3;
+    const hd = 0.3;
+    const overlaps =
+      item.position.x + hw > s.position.x - pad &&
+      item.position.x - hw < s.position.x + s.width + pad &&
+      item.position.z + hd > s.position.z - pad &&
+      item.position.z - hd < s.position.z + s.length + pad;
+    assert.equal(overlaps, false, `Furniture ${item.assetId} must not overlap staircase clearance zone`);
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────
+// Geometry-First Hardening: Walls, Doors & Staircases
+// ──────────────────────────────────────────────────────────────────────────
+
+test('Geometry-First: getStairWorldBounds matches Three.js Y-up rotation exactly across 0°, 90°, 180°, and 45°', () => {
+  const baseStair = {
+    id: 'st-rot',
+    floorId: 'f0',
+    position: { x: 4, z: 3 },
+    width: 2,
+    length: 3,
+    rotation: 0,
+    riserHeight: 0.17,
+    treadDepth: 0.25,
+    stepsCount: 16,
+    style: 'dog_leg' as const,
+    materialId: 'mat-granite-charcoal',
+    railingMaterialId: 'mat-metal-bronze',
+    confidence: 1,
+    source: 'confirmed' as const,
+  };
+
+  for (const angle of [0, Math.PI / 2, Math.PI, Math.PI / 4, -Math.PI / 3]) {
+    const st = { ...baseStair, rotation: angle };
+    const b = getStairWorldBounds(st);
+    const group = new THREE.Group();
+    group.position.set(st.position.x, 0, st.position.z);
+    group.rotation.y = angle;
+    group.updateMatrixWorld(true);
+    const pts = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(st.width, 0, 0),
+      new THREE.Vector3(st.width, 0, st.length),
+      new THREE.Vector3(0, 0, st.length),
+    ].map((p) => p.applyMatrix4(group.matrixWorld));
+
+    const expMinX = Math.min(...pts.map((p) => p.x));
+    const expMaxX = Math.max(...pts.map((p) => p.x));
+    const expMinZ = Math.min(...pts.map((p) => p.z));
+    const expMaxZ = Math.max(...pts.map((p) => p.z));
+
+    assert.ok(Math.abs(b.minX - expMinX) < 1e-4, `minX mismatch at ${angle}`);
+    assert.ok(Math.abs(b.maxX - expMaxX) < 1e-4, `maxX mismatch at ${angle}`);
+    assert.ok(Math.abs(b.minZ - expMinZ) < 1e-4, `minZ mismatch at ${angle}`);
+    assert.ok(Math.abs(b.maxZ - expMaxZ) < 1e-4, `maxZ mismatch at ${angle}`);
+  }
+});
+
+test('Geometry-First: computeWallEndpointExtensions assigns single owner at L-corners to eliminate coplanar Z-fighting', () => {
+  const horiz = {
+    id: 'w-horiz',
+    floorId: 'f0',
+    start: { x: 0, z: 0 },
+    end: { x: 5, z: 0 },
+    thickness: 0.22,
+    height: 3.1,
+    isExternal: true,
+    materialId: 'mat-plaster',
+    openingIds: [],
+    confidence: 1,
+    source: 'confirmed' as const,
+  };
+  const vert = {
+    id: 'w-vert',
+    floorId: 'f0',
+    start: { x: 0, z: 0 },
+    end: { x: 0, z: 4 },
+    thickness: 0.22,
+    height: 3.1,
+    isExternal: true,
+    materialId: 'mat-plaster',
+    openingIds: [],
+    confidence: 1,
+    source: 'confirmed' as const,
+  };
+
+  const extH = computeWallEndpointExtensions(horiz, [horiz, vert]);
+  const extV = computeWallEndpointExtensions(vert, [horiz, vert]);
+
+  assert.ok(extH.startExt > 0.08 && extH.startExt <= 0.18, 'Horizontal wall owns L-corner extension');
+  assert.equal(extH.endExt, 0);
+  assert.equal(extV.startExt, 0, 'Vertical wall must stop flush to prevent coplanar corner Z-fighting');
+  assert.equal(extV.endExt, 0);
+});
+
+test('Geometry-First: clampOpeningOffset and computeWallSegments keep wide openings centered inside short walls', () => {
+  const wall = {
+    id: 'w-short',
+    floorId: 'f0',
+    start: { x: 0, z: 0 },
+    end: { x: 1.0, z: 0 },
+    thickness: 0.14,
+    height: 3.0,
+    isExternal: false,
+    materialId: 'mat-plaster',
+    openingIds: ['op-wide'],
+    confidence: 1,
+    source: 'confirmed' as const,
+  };
+  assert.equal(clampOpeningOffset(1.0, 1.2, 0.1), 0.5, 'Opening wider than wall must center cleanly at length/2');
+  const segs = computeWallSegments(wall, [
+    {
+      id: 'op-wide',
+      floorId: 'f0',
+      wallId: 'w-short',
+      type: 'door',
+      offsetAlongWall: 0.1,
+      width: 1.2,
+      height: 2.1,
+      sillHeight: 0,
+      direction: 'inward_left',
+      confidence: 1,
+      source: 'confirmed',
+    },
+  ]);
+  for (const s of segs) {
+    assert.ok(s.startOffset >= 0 && s.endOffset <= 1.0 + 1e-6, 'Segments must stay inside [0, wallLen]');
+    assert.ok(s.endOffset > s.startOffset, 'Segment length must be positive');
+  }
+  assert.ok(segs.some((s) => s.kind === 'lintel'), 'Expected lintel above wide door');
+});
+
+test('Geometry-First: autoFurnishFloor keeps rotated staircase footprint clear using exact Three.js Y-up bounds', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Rotated Stair Clearance Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: true,
+          rooms: [
+            { name: 'Lounge', type: 'living', x: 0, z: 0, width: 7.0, depth: 6.0, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Entry', roomName: 'Lounge', side: 'south', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-gf-rotated-stair',
+  );
+  const floor = bldg.floors[0];
+  const st = {
+    id: 'st-rot-90',
+    floorId: floor.id,
+    position: { x: 2.0, z: 3.5 },
+    width: 1.8,
+    length: 2.8,
+    // rotation = +PI/2 maps local (0..1.8, 0..2.8) to world X:[2.0..4.8], Z:[1.7..3.5]
+    rotation: Math.PI / 2,
+    riserHeight: 0.175,
+    treadDepth: 0.25,
+    stepsCount: 16,
+    style: 'dog_leg' as const,
+    materialId: 'mat-granite-charcoal',
+    railingMaterialId: 'mat-metal-bronze',
+    confidence: 0.9,
+    source: 'detected' as const,
+  };
+  floor.staircases = [st];
+  const sb = getStairWorldBounds(st);
+  const furnished = autoFurnishFloor(floor);
+  const pad = 0.35;
+  for (const item of furnished) {
+    const overlaps =
+      item.position.x + 0.25 > sb.minX - pad &&
+      item.position.x - 0.25 < sb.maxX + pad &&
+      item.position.z + 0.25 > sb.minZ - pad &&
+      item.position.z - 0.25 < sb.maxZ + pad;
+    assert.equal(overlaps, false, `Furniture ${item.assetId} must not overlap rotated staircase bounds`);
+  }
+});
+
+test('Geometry-First: rebuildLegacyBuildingGeometry preserves unique wall IDs, all 16 Plan B doors, exact wall lines on Plan A, and Test001 connectivity without mutating saved data', () => {
+  const filePath = 'data/projects.json';
+  const beforeRaw = fs.readFileSync(filePath, 'utf8');
+  const projects = JSON.parse(beforeRaw) as Array<{ id: string; building: ReturnType<typeof buildSeedTwoFloorBuilding> }>;
+
+  for (const proj of projects) {
+    const snap = JSON.stringify(proj.building);
+    const res = rebuildLegacyBuildingGeometry(proj.building, { repairFurniture: false });
+    assert.equal(JSON.stringify(proj.building), snap, `${proj.id} source must not be mutated`);
+    assert.equal(res.unplacedOpenings.length, 0, `${proj.id} must not drop any opening`);
+
+    // Unique wall IDs per floor
+    for (const floor of res.building.floors) {
+      const seen = new Set<string>();
+      for (const w of floor.walls) {
+        assert.equal(seen.has(w.id), false, `${proj.id}/${floor.id} produced duplicate wall ID "${w.id}"`);
+        seen.add(w.id);
+      }
+    }
+
+    // Every opening stays parallel and collinear with its original host wall
+    for (let fi = 0; fi < proj.building.floors.length; fi++) {
+      const fOld = proj.building.floors[fi];
+      const fNew = res.building.floors[fi];
+      assert.equal(fNew.openings.length, fOld.openings.length, `${proj.id}/${fOld.id} opening count changed`);
+      for (const opOld of fOld.openings) {
+        const opNew = fNew.openings.find((o) => o.id === opOld.id);
+        assert.ok(opNew, `${proj.id} dropped opening ${opOld.id}`);
+        const wOld = fOld.walls.find((w) => w.id === opOld.wallId)!;
+        const wNew = fNew.walls.find((w) => w.id === opNew.wallId)!;
+        assert.ok(wNew, `${proj.id} opening ${opOld.id} points to missing wall ${opNew.wallId}`);
+        const aOld = Math.atan2(wOld.end.z - wOld.start.z, wOld.end.x - wOld.start.x);
+        const aNew = Math.atan2(wNew.end.z - wNew.start.z, wNew.end.x - wNew.start.x);
+        const par = Math.abs(Math.cos(aOld) * Math.cos(aNew) + Math.sin(aOld) * Math.sin(aNew));
+        const perp = Math.abs((wNew.start.x - wOld.start.x) * -Math.sin(aOld) + (wNew.start.z - wOld.start.z) * Math.cos(aOld));
+        assert.ok(par >= 0.99 && perp <= 0.25, `${proj.id} opening ${opOld.id} drifted off original wall line (par=${par}, perp=${perp})`);
+      }
+    }
+
+    const rep = validateArchitecture(res.building);
+    assert.equal(rep.issues.filter((i) => i.code === 'COLLINEAR_WALL_OVERLAP').length, 0, `${proj.id} must clear collinear overlaps`);
+    assert.equal(rep.issues.filter((i) => i.code === 'DOOR_BLOCKED_BY_WALL').length, 0, `${proj.id} must clear wall-blocked doors`);
+
+    if (proj.id === 'proj-90dce90f') {
+      assert.equal(res.building.floors[0].openings.length, 16, 'Plan B must retain all 16 openings including floor-0-op-11');
+      assert.ok(res.building.floors[0].openings.some((o) => o.id === 'floor-0-op-11'));
+      assert.equal(rep.issues.filter((i) => i.code === 'ROOM_UNREACHABLE').length, 0, 'Plan B must remain fully reachable');
+    } else if (proj.id === 'proj-a419ac1c') {
+      assert.equal(res.building.floors[0].openings.length, 6, 'Plan A must retain all 6 openings');
+      assert.equal(rep.issues.filter((i) => i.code === 'ROOM_UNREACHABLE').length, 1, 'Plan A must honestly report missing Kitchen archway');
+    } else if (proj.id === 'alteria-test-001') {
+      const oldWalls = proj.building.floors.reduce((s, f) => s + f.walls.length, 0);
+      const newWalls = res.building.floors.reduce((s, f) => s + f.walls.length, 0);
+      assert.equal(newWalls, oldWalls, 'Test001 must not double clean non-overlapping walls');
+      assert.equal(rep.issues.filter((i) => i.code === 'ROOM_UNREACHABLE').length, 0, 'Test001 must retain full room connectivity');
+    }
+  }
+
+  assert.equal(fs.readFileSync(filePath, 'utf8'), beforeRaw, 'data/projects.json must remain byte-for-byte unchanged');
+});
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase D.4: Structural Integrity Hardening
+// ──────────────────────────────────────────────────────────────────────────
+
+test('Phase D.4 [Task 1]: rebuildLegacyBuildingGeometry classifies shared interior walls as isExternal=false while preserving exterior, semi-open, and ambiguous walls', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.4 Wall Classification Check',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            // Living [0..5] x [0..4], Dining [5..10] x [0..4], Balcony [0..5] x [4..6]
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 5, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Dining', type: 'dining', x: 5, z: 0, width: 5, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Balcony', type: 'balcony', x: 0, z: 4, width: 5, depth: 2, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Entry', roomName: 'Living', side: 'north', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+            { type: 'door', label: 'Living to Dining', roomName: 'Living', connectsToRoom: 'Dining', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d4-wall-class',
+  );
+
+  const floor = bldg.floors[0];
+  // Simulate legacy overlapping collinear walls at x=5 (interior shared) and z=4 (facing semi-open balcony),
+  // both carrying stale isExternal: true flags.
+  const sharedIdx = floor.walls.findIndex(
+    (w) => Math.abs(w.start.x - 5) < 0.05 && Math.abs(w.end.x - 5) < 0.05 && Math.min(w.start.z, w.end.z) < 0.1 && Math.max(w.start.z, w.end.z) > 3.9,
+  );
+  assert.ok(sharedIdx >= 0, 'Expected shared wall between Living and Dining');
+  const sharedWall = floor.walls[sharedIdx];
+  sharedWall.isExternal = true;
+  floor.walls.push({
+    ...sharedWall,
+    id: 'legacy-dup-shared-ext',
+    isExternal: true,
+    openingIds: [],
+  });
+
+  const balconyWallIdx = floor.walls.findIndex(
+    (w) => Math.abs(w.start.z - 4) < 0.05 && Math.abs(w.end.z - 4) < 0.05 && Math.min(w.start.x, w.end.x) < 0.1 && Math.max(w.start.x, w.end.x) > 4.9,
+  );
+  assert.ok(balconyWallIdx >= 0, 'Expected wall between Living and Balcony');
+  const balconyWall = floor.walls[balconyWallIdx];
+  balconyWall.isExternal = true;
+  floor.walls.push({
+    ...balconyWall,
+    id: 'legacy-dup-balcony-ext',
+    isExternal: true,
+    openingIds: [],
+  });
+
+  // Ambiguous freestanding overlapping legacy wall pair far outside all rooms (neither side enclosed)
+  // must preserve its legacy isExternal=true flag.
+  floor.walls.push(
+    {
+      id: 'legacy-ambig-a',
+      floorId: floor.id,
+      start: { x: 20, z: 0 },
+      end: { x: 24, z: 0 },
+      thickness: 0.22,
+      height: floor.height,
+      isExternal: true,
+      materialId: 'mat-paint-warm-white',
+      openingIds: [],
+      confidence: 0.8,
+      source: 'detected',
+    },
+    {
+      id: 'legacy-ambig-b',
+      floorId: floor.id,
+      start: { x: 21, z: 0 },
+      end: { x: 25, z: 0 },
+      thickness: 0.22,
+      height: floor.height,
+      isExternal: true,
+      materialId: 'mat-paint-warm-white',
+      openingIds: [],
+      confidence: 0.7,
+      source: 'inferred',
+    },
+  );
+
+  const res = rebuildLegacyBuildingGeometry(bldg, { repairFurniture: false });
+  assert.equal(res.unplacedOpenings.length, 0);
+  const rw = res.building.floors[0].walls;
+
+  const rebuiltShared = rw.find(
+    (w) => Math.abs(w.start.x - 5) < 0.05 && Math.abs(w.end.x - 5) < 0.05 && Math.min(w.start.z, w.end.z) < 0.1 && Math.max(w.start.z, w.end.z) > 3.9,
+  );
+  assert.ok(rebuiltShared, 'Expected deduplicated shared wall at x=5');
+  assert.equal(rebuiltShared.isExternal, false, 'Shared interior wall between enclosed rooms must be isExternal=false');
+  assert.equal(
+    res.building.floors[0].openings.some((o) => o.wallId === rebuiltShared.id && o.label === 'Living to Dining'),
+    true,
+    'Opening association on interior shared wall must be preserved',
+  );
+
+  const rebuiltBalconyWall = rw.find(
+    (w) => Math.abs(w.start.z - 4) < 0.05 && Math.abs(w.end.z - 4) < 0.05 && Math.min(w.start.x, w.end.x) < 0.1 && Math.max(w.start.x, w.end.x) > 4.9,
+  );
+  assert.ok(rebuiltBalconyWall, 'Expected deduplicated balcony-facing wall at z=4');
+  assert.equal(rebuiltBalconyWall.isExternal, true, 'Wall separating enclosed room from semi-open balcony must stay isExternal=true');
+
+  const rebuiltOuterNorth = rw.find(
+    (w) => Math.abs(w.start.z) < 0.05 && Math.abs(w.end.z) < 0.05 && Math.min(w.start.x, w.end.x) < 0.1 && Math.max(w.start.x, w.end.x) > 4.9,
+  );
+  assert.ok(rebuiltOuterNorth, 'Expected outer north wall');
+  assert.equal(rebuiltOuterNorth.isExternal, true, 'Genuine exterior wall must stay isExternal=true');
+
+  const rebuiltAmbig = rw.find((w) => Math.abs(w.start.z) < 0.05 && Math.min(w.start.x, w.end.x) >= 19.9);
+  assert.ok(rebuiltAmbig, 'Expected ambiguous wall segment outside room polygons');
+  assert.equal(rebuiltAmbig.isExternal, true, 'Ambiguous wall with no enclosed room on either side must preserve legacy isExternal=true');
+});
+
+test('Phase D.4 [Task 2]: detects disconnected room components without entrance flags and exempts parking/verandah', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.4 Disconnected Islands No Entrance',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            // Island A (2 rooms, connected by door)
+            { name: 'Study', type: 'other', x: 0, z: 0, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Lounge', type: 'living', x: 4, z: 0, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            // Island B (3 rooms, connected by door + archway, but solid wall separating from Island A)
+            { name: 'Dining', type: 'dining', x: 0, z: 4, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Kitchen', type: 'kitchen', x: 4, z: 4, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Bedroom', type: 'bedroom', x: 8, z: 4, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            // Exempt semi-open spaces (must NOT cause DISCONNECTED_ROOM_COMPONENT false positives)
+            { name: 'Front Verandah', type: 'verandah', x: 0, z: 8, width: 4, depth: 2, confidence: 0.9, source: 'detected' },
+            { name: 'Car Parking', type: 'parking', x: 4, z: 8, width: 4, depth: 2, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', roomName: 'Study', connectsToRoom: 'Lounge', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+            { type: 'archway', roomName: 'Dining', connectsToRoom: 'Kitchen', side: 'east', offsetRatio: 0.5, width: 1.5, confidence: 0.9, source: 'detected' },
+            { type: 'door', roomName: 'Kitchen', connectsToRoom: 'Bedroom', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d4-disconnected-no-ent',
+  );
+
+  // Strip any inferred entrance flag to explicitly test buildings without entrance designation
+  for (const op of bldg.floors[0].openings) op.isEntrance = false;
+  const openingCountBefore = bldg.floors[0].openings.length;
+
+  const report = validateArchitecture(bldg);
+  // Existing entrance validation preserved
+  assert.ok(report.issues.some((i) => i.code === 'MISSING_ENTRANCE'), 'MISSING_ENTRANCE must remain reported');
+  // Validator must never invent doors
+  assert.equal(bldg.floors[0].openings.length, openingCountBefore);
+
+  const compIssues = report.issues.filter((i) => i.code === 'DISCONNECTED_ROOM_COMPONENT');
+  assert.equal(compIssues.length, 1, 'Expected exactly 1 DISCONNECTED_ROOM_COMPONENT issue (verandah/parking exempt)');
+  const studyId = bldg.floors[0].rooms.find((r) => r.name === 'Study')!.id;
+  const loungeId = bldg.floors[0].rooms.find((r) => r.name === 'Lounge')!.id;
+  assert.deepEqual(new Set(compIssues[0].entityIds), new Set([studyId, loungeId]));
+  assert.equal(compIssues[0].measurements?.componentSize, 2);
+  assert.equal(compIssues[0].measurements?.primaryComponentSize, 3);
+  assert.equal(compIssues[0].measurements?.componentCount, 2);
+});
+
+test('Phase D.4 [Task 2]: connectivity distinguishes door, archway, open-boundary passages from solid walls across multiple disconnected groups', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.4 Passage Kind Connectivity Matrix',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            // Primary group (door + archway + open boundary = 4 connected rooms)
+            { name: 'Foyer', type: 'foyer', x: 0, z: 0, width: 3, depth: 3, confidence: 0.9, source: 'detected' },
+            { name: 'Living', type: 'living', x: 3, z: 0, width: 4, depth: 3, confidence: 0.9, source: 'detected' },
+            { name: 'Dining', type: 'dining', x: 7, z: 0, width: 4, depth: 3, confidence: 0.9, source: 'detected' },
+            { name: 'Kitchen', type: 'kitchen', x: 11, z: 0, width: 3, depth: 3, confidence: 0.9, source: 'detected' },
+            // Disconnected Island 2 (2 rooms connected by door, separated by solid walls from primary group)
+            { name: 'Guest Bed', type: 'bedroom', x: 0, z: 3, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Guest Bath', type: 'bathroom', x: 4, z: 3, width: 3, depth: 4, confidence: 0.9, source: 'detected' },
+            // Disconnected Island 3 (2 rooms connected by archway, separated by solid walls from both groups)
+            { name: 'Office', type: 'other', x: 7, z: 3, width: 4, depth: 4, confidence: 0.9, source: 'detected' },
+            { name: 'Library', type: 'other', x: 11, z: 3, width: 3, depth: 4, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Main Door', roomName: 'Foyer', side: 'west', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.9, source: 'detected' },
+            { type: 'door', roomName: 'Foyer', connectsToRoom: 'Living', side: 'east', offsetRatio: 0.5, width: 0.9, confidence: 0.9, source: 'detected' },
+            { type: 'archway', roomName: 'Living', connectsToRoom: 'Dining', side: 'east', offsetRatio: 0.5, width: 1.6, confidence: 0.9, source: 'detected' },
+            { type: 'door', roomName: 'Guest Bed', connectsToRoom: 'Guest Bath', side: 'east', offsetRatio: 0.5, width: 0.85, confidence: 0.9, source: 'detected' },
+            { type: 'archway', roomName: 'Office', connectsToRoom: 'Library', side: 'east', offsetRatio: 0.5, width: 1.4, confidence: 0.9, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d4-passage-matrix',
+  );
+
+  // Remove the Dining <-> Kitchen wall to create an open boundary passage
+  const floor = bldg.floors[0];
+  floor.walls = floor.walls.filter(
+    (w) => !(Math.abs(w.start.x - 11) < 0.05 && Math.abs(w.end.x - 11) < 0.05 && Math.min(w.start.z, w.end.z) < 0.1 && Math.max(w.start.z, w.end.z) <= 3.1),
+  );
+
+  const report = validateArchitecture(bldg);
+  const byName = (n: string) => floor.rooms.find((r) => r.name === n)!;
+
+  // Primary group connected via door (Foyer-Living), archway (Living-Dining), and open boundary (Dining-Kitchen)
+  for (const name of ['Foyer', 'Living', 'Dining', 'Kitchen']) {
+    assert.ok(report.connectivity?.reachableRoomIds.includes(byName(name).id), `${name} must be reachable`);
+  }
+
+  // Solid walls separating islands must NOT create connections
+  const compIssues = report.issues.filter((i) => i.code === 'DISCONNECTED_ROOM_COMPONENT');
+  assert.equal(compIssues.length, 2, 'Expected 2 disconnected multi-room components separated by solid walls');
+  const idSets = compIssues.map((i) => new Set(i.entityIds));
+  assert.ok(
+    idSets.some((s) => s.size === 2 && s.has(byName('Guest Bed').id) && s.has(byName('Guest Bath').id)),
+    'Expected Guest Bed + Guest Bath disconnected component',
+  );
+  assert.ok(
+    idSets.some((s) => s.size === 2 && s.has(byName('Office').id) && s.has(byName('Library').id)),
+    'Expected Office + Library disconnected component',
+  );
+  for (const ci of compIssues) {
+    assert.equal(ci.measurements?.componentCount, 3);
+    assert.equal(ci.measurements?.primaryComponentSize, 4);
+  }
+});
 
 

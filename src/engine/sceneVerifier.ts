@@ -4,7 +4,7 @@ import {
   SceneVerificationIssue,
   SceneVerificationReport,
 } from '../types/architecture';
-import { wallAngle, wallLength } from '../utils/geometryMath';
+import { clampOpeningOffset, wallAngle, wallLength } from '../utils/geometryMath';
 import { BuiltBuildingResult, getStairWorldBounds } from './buildingBuilder';
 
 function checkNaNOrEmptyMesh(mesh: THREE.Mesh): 'nan' | 'empty' | null {
@@ -163,7 +163,7 @@ export function verifyBuiltScene(
 
       // Check that NO solid wall mesh on this floor (host or overlapping duplicate) blocks the opening center
       const ang = wallAngle(parentWall);
-      const clampedOff = Math.max(op.width * 0.5 + 0.05, Math.min(wLen - op.width * 0.5 - 0.05, op.offsetAlongWall));
+      const clampedOff = clampOpeningOffset(wLen, op.width, op.offsetAlongWall);
       const cx = parentWall.start.x + Math.cos(ang) * clampedOff;
       const cz = parentWall.start.z + Math.sin(ang) * clampedOff;
       const cy = fGroup.position.y + op.sillHeight + op.height * 0.45;

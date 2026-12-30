@@ -661,6 +661,13 @@ export function computeRoomOverlapAreaApprox(polyA: Point2D[], polyB: Point2D[])
  * Splits a wall into exact solid, sill, and lintel rectangular segments so doors
  * and windows form clean physical cutouts with zero overlapping wall faces.
  */
+export function clampOpeningOffset(wallLen: number, opWidth: number, offsetAlongWall: number): number {
+  const usableHalf = Math.max(0, wallLen * 0.5 - 0.05);
+  return opWidth * 0.5 >= usableHalf
+    ? wallLen * 0.5
+    : Math.max(opWidth * 0.5 + 0.05, Math.min(wallLen - opWidth * 0.5 - 0.05, offsetAlongWall));
+}
+
 export function computeWallSegments(wall: Wall, openings: Opening[]): WallSegmentPiece[] {
   const length = wallLength(wall);
   const wallH = wall.height;
@@ -669,7 +676,7 @@ export function computeWallSegments(wall: Wall, openings: Opening[]): WallSegmen
   const relevant = openings
     .filter((o) => o.wallId === wall.id)
     .map((o) => {
-      const clampedOffset = Math.max(o.width * 0.5 + 0.05, Math.min(length - o.width * 0.5 - 0.05, o.offsetAlongWall));
+      const clampedOffset = clampOpeningOffset(length, o.width, o.offsetAlongWall);
       const start = Math.max(0, clampedOffset - o.width * 0.5);
       const end = Math.min(length, clampedOffset + o.width * 0.5);
       const sill = Math.max(0, Math.min(wallH - 0.1, o.sillHeight));

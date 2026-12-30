@@ -1418,6 +1418,86 @@ export function validateArchitecture(building: CanonicalBuilding): Architectural
     }
   }
 
+  // 11b. Entrance-independent connected-component detection
+  // Identifies disconnected multi-room islands even when no entrance door is flagged,
+  // while excluding legitimate externally approachable spaces (parking, verandah).
+  const isExemptIsolatedType = (type: string): boolean => type === 'parking' || type === 'verandah';
+  const eligibleRooms = allRooms.filter((r) => !isExemptIsolatedType(r.type));
+  if (eligibleRooms.length >= 2) {
+    const eligibleIds = new Set(eligibleRooms.map((r) => r.id));
+    const roomById = new Map(allRooms.map((r) => [r.id, r]));
+    const visitedComp = new Set<string>();
+    const components: string[][] = [];
+    for (const r of eligibleRooms) {
+      if (visitedComp.has(r.id)) continue;
+      const comp: string[] = [];
+      const q: string[] = [r.id];
+      visitedComp.add(r.id);
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        comp.push(cur);
+        for (const nxt of adjacency.get(cur) ?? []) {
+          if (eligibleIds.has(nxt) && !visitedComp.has(nxt)) {
+            visitedComp.add(nxt);
+            q.push(nxt);
+          }
+        }
+      }
+      components.push(comp);
+    }
+
+    if (components.length > 1) {
+      // Pick the primary component: prefer one containing an entrance seed, else largest component.
+      let primaryIdx = 0;
+      if (entranceSeedRoomIds.size > 0) {
+        const entIdx = components.findIndex((c) => c.some((id) => entranceSeedRoomIds.has(id)));
+        if (entIdx >= 0) primaryIdx = entIdx;
+      } else {
+        for (let i = 1; i < components.length; i++) {
+          if (components[i].length > components[primaryIdx].length) primaryIdx = i;
+        }
+      }
+      const primaryComp = components[primaryIdx];
+      const primaryFirst = roomById.get(primaryComp[0]);
+      const primaryFloorName = sortedFloors.find((f) => f.id === primaryFirst?.floorId)?.name ?? 'Floor';
+
+      for (let i = 0; i < components.length; i++) {
+        if (i === primaryIdx) continue;
+        const comp = components[i];
+        // When an entrance exists, single-room unreachable items are already reported via ROOM_UNREACHABLE.
+        // Emit DISCONNECTED_ROOM_COMPONENT for multi-room islands unconditionally, and for any non-primary
+        // component when no entrance is designated (skipping lone rooms already flagged by the 0-door check).
+        if (comp.length < 2) continue;
+        const compRooms = comp.map((id) => roomById.get(id)!).filter(Boolean);
+        const firstRoom = compRooms[0];
+        const compFloorName = sortedFloors.find((f) => f.id === firstRoom.floorId)?.name ?? primaryFloorName;
+        const compNames = compRooms.map((rm) => rm.name).join(', ');
+        for (const id of comp) {
+          if (!unreachableRoomIds.includes(id)) unreachableRoomIds.push(id);
+        }
+        push(
+          compRooms.some((rm) => rm.type !== 'balcony' && rm.type !== 'utility') ? 'error' : 'warning',
+          'connectivity',
+          `${compFloorName}: Disconnected room group (${comp.length} rooms: ${compNames}) has no door, archway, or open-boundary connection to the primary layout (${primaryComp.length} rooms).`,
+          'Add or confirm a door, archway, or open passage linking this room group to the rest of the building.',
+          {
+            floorId: firstRoom.floorId,
+            entityId: firstRoom.id,
+            entityIds: comp,
+            roomId: firstRoom.id,
+            entityLabel: compNames,
+            code: 'DISCONNECTED_ROOM_COMPONENT',
+            measurements: {
+              componentSize: comp.length,
+              componentCount: components.length,
+              primaryComponentSize: primaryComp.length,
+            },
+          },
+        );
+      }
+    }
+  }
+
   const estimatedRoomIds = allRooms
     .filter((r) => r.dimensionsEstimated ?? !building.calibration.isCalibrated)
     .map((r) => r.id);

@@ -229,10 +229,11 @@ function chooseSafeOffsetAlongWall(
   width: number,
   desiredRatio: number | undefined,
   existing: Opening[],
+  jambMargin = 0.08,
 ): number | null {
   const half = width * 0.5;
-  const minCenter = half + 0.08;
-  const maxCenter = wallLen - half - 0.08;
+  const minCenter = half + jambMargin;
+  const maxCenter = wallLen - half - jambMargin;
   if (maxCenter < minCenter - 0.01) return null;
 
   const isFree = (c: number) =>
@@ -275,6 +276,27 @@ export function deduplicateRoomNames<T extends { name: string }>(rooms: T[]): Ar
     const hasTrailingNum = /\s\d+$/.test(raw);
     return { ...r, originalName: raw, name: hasTrailingNum ? `${raw} (${idx})` : `${raw} ${idx}` };
   });
+}
+
+export function sanitizeRoomBoundary(
+  boundary: Array<{ x: number; z: number }>,
+  eps = 0.02,
+): Array<{ x: number; z: number }> {
+  const cleaned: Array<{ x: number; z: number }> = [];
+  for (const pt of boundary) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.z)) continue;
+    const prev = cleaned[cleaned.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.z - prev.z) > eps) {
+      cleaned.push({ x: pt.x, z: pt.z });
+    }
+  }
+  while (
+    cleaned.length > 2 &&
+    Math.hypot(cleaned[0].x - cleaned[cleaned.length - 1].x, cleaned[0].z - cleaned[cleaned.length - 1].z) <= eps
+  ) {
+    cleaned.pop();
+  }
+  return cleaned.length >= 3 ? cleaned : [];
 }
 
 export function normalizeAnalysisFloors(analysisFloors: AiFloorAnalysis['floors']): Array<{
@@ -320,9 +342,11 @@ export function convertAiAnalysisToBuilding(
 
     const roomAliasMap = new Map<string, string[]>(); // original lower name -> list of roomIds
     const rooms: Room[] = preparedNames.map(({ raw: r, safeType, name: dedupName, originalName }, rIdx) => {
+      const sanitizedAiBoundary =
+        Array.isArray(r.boundary) && r.boundary.length >= 3 ? sanitizeRoomBoundary(r.boundary) : [];
       const boundary =
-        Array.isArray(r.boundary) && r.boundary.length >= 3
-          ? r.boundary.map((pt) => ({ x: pt.x, z: pt.z }))
+        sanitizedAiBoundary.length >= 3
+          ? sanitizedAiBoundary
           : [
               { x: r.x, z: r.z },
               { x: r.x + r.width, z: r.z },
@@ -368,6 +392,7 @@ export function convertAiAnalysisToBuilding(
 
     // Split collinear room edges at T-junctions so zero duplicate walls ever block doors
     const { walls, wallMeta } = buildAtomicWallsFromRooms(rooms, floorId, defaultFloorHeight);
+    const wallLenById = new Map<string, number>(walls.map((w) => [w.id, wallLength(w)]));
     const openings: Opening[] = [];
     let openIdx = 0;
 
@@ -375,12 +400,14 @@ export function convertAiAnalysisToBuilding(
     for (const aiOp of af.openings) {
       const targetName = aiOp.roomName.trim().toLowerCase();
       const connectName = aiOp.connectsToRoom?.trim().toLowerCase();
-      const isEntranceHint = Boolean(
-        aiOp.isEntrance ||
-          aiOp.type === 'gate' ||
-          /\b(main|entry|entrance|front door|front|foyer)\b/i.test(aiOp.label ?? ''),
-      );
       const isWindow = aiOp.type === 'window' || aiOp.type === 'vent';
+      const isEntranceHint =
+        !isWindow &&
+        Boolean(
+          aiOp.isEntrance ||
+            aiOp.type === 'gate' ||
+            /\b(main|entry|entrance|front door|front|foyer)\b/i.test(aiOp.label ?? ''),
+        );
       const isInternalTarget = Boolean(
         connectName && connectName !== 'exterior' && connectName !== 'outside' && connectName !== 'unknown',
       );
@@ -401,13 +428,14 @@ export function convertAiAnalysisToBuilding(
             : undefined;
           if (!matchesRoom && !matchesOther) return null;
 
-          const len = wallLength(w);
+          const len = wallLenById.get(w.id) ?? wallLength(w);
           let score = 0;
           if (matchesRoom && matchesOther) score += 130;
           else if (matchesRoom) score += 45;
           else if (matchesOther) score += 30;
 
           if (matchesRoom?.side === aiOp.side) score += 35;
+          else if (matchesRoom && aiOp.side) score -= 18;
           // For ambiguous duplicate room names, prefer wall matching the requested compass side
           if (!matchesRoom && matchesOther && aiOp.side) {
             const opp: Record<CompassSide, CompassSide> = {
@@ -422,9 +450,10 @@ export function convertAiAnalysisToBuilding(
           if (connectName === 'exterior' && w.isExternal) score += 35;
           if (isWindow && w.isExternal) score += 40;
           if (isInternalTarget && !w.isExternal) score += 35;
-          // Strongly prefer internal shared walls for unlabeled non-entrance doors (e.g. kitchen/bath/bedroom)
-          if (!isWindow && !isEntranceHint && connectName !== 'exterior' && !w.isExternal) {
-            score += 28;
+          // Strongly prefer shared internal walls between 2 rooms for internal doors (even if connectsToRoom is omitted)
+          if (!isWindow && !isEntranceHint && connectName !== 'exterior') {
+            if (!w.isExternal) score += 28;
+            if (adj.length >= 2) score += 20;
           }
           // Prefer walls wide enough for the opening
           if (len >= aiOp.width + 0.25) score += 20;
@@ -510,6 +539,38 @@ export function convertAiAnalysisToBuilding(
           source: aiOp.source,
           confidence: aiOp.confidence,
         });
+      }
+    }
+
+    // If the ground floor has exterior doors/gates but none were explicitly marked isEntrance,
+    // promote the highest-confidence exterior door (preferring living/foyer/verandah) without inventing doors.
+    if (normalizedLevel === 0 && !openings.some((o) => o.isEntrance)) {
+      const extDoors = openings
+        .filter((o) => (o.type === 'door' || o.type === 'gate') && walls.find((w) => w.id === o.wallId)?.isExternal)
+        .sort((a, b) => {
+          const aScore =
+            (a.connectsRooms?.includes('exterior') ? 2 : 0) +
+            (a.type === 'gate' ? 1 : 0) +
+            (/\b(living|foyer|hall|entry|verandah|porch)\b/i.test(
+              a.connectsRooms?.map((id) => rooms.find((r) => r.id === id)?.type ?? '').join(' ') ?? '',
+            )
+              ? 3
+              : 0);
+          const bScore =
+            (b.connectsRooms?.includes('exterior') ? 2 : 0) +
+            (b.type === 'gate' ? 1 : 0) +
+            (/\b(living|foyer|hall|entry|verandah|porch)\b/i.test(
+              b.connectsRooms?.map((id) => rooms.find((r) => r.id === id)?.type ?? '').join(' ') ?? '',
+            )
+              ? 3
+              : 0);
+          return bScore - aScore || b.confidence - a.confidence;
+        });
+      if (extDoors.length > 0) {
+        extDoors[0].isEntrance = true;
+        extDoors[0].reviewRequired = true;
+        extDoors[0].reviewReason =
+          extDoors[0].reviewReason ?? 'Promoted as ground-floor main entrance from exterior door — confirm on drawing.';
       }
     }
 
@@ -636,6 +697,17 @@ export function convertAiAnalysisToBuilding(
     depth: Number((enriched.footprint.depth + 8.5).toFixed(2)),
   };
 
+  // Flag elongated/stretched extracted footprints honestly in calibration warning without mutating geometry
+  const minSpan = Math.min(enriched.footprint.width, enriched.footprint.depth);
+  const maxSpan = Math.max(enriched.footprint.width, enriched.footprint.depth);
+  if (minSpan > 0.5 && maxSpan / minSpan > 2.6) {
+    const ratio = (maxSpan / minSpan).toFixed(2);
+    const ratioNote = ` Note: extracted footprint ratio (${enriched.footprint.width.toFixed(1)}×${enriched.footprint.depth.toFixed(1)} m, ${ratio}:1) appears elongated — verify proportions against source drawing before calibrating.`;
+    if (!enriched.calibration.warningMessage.includes('elongated')) {
+      enriched.calibration.warningMessage = `${enriched.calibration.warningMessage.trim()}${ratioNote}`;
+    }
+  }
+
   return enriched;
 }
 
@@ -651,6 +723,39 @@ export function convertAiAnalysisToBuilding(
  * (such as staircase entries, verandahs, balconies, and parking porticos) plus original
  * exterior/material metadata.
  */
+const isSemiOpenSpace = (room: Room): boolean =>
+  room.type === 'balcony' || room.type === 'verandah' || room.type === 'parking';
+
+/**
+ * Classifies a wall segment as exterior vs. interior from actual room-side polygon occupancy.
+ * - Both sides inside enclosed rooms  => provably interior (false), overriding stale legacy flags.
+ * - Exactly one side enclosed         => provably exterior (true), including walls facing balconies/verandahs/parking.
+ * - Neither side inside enclosed room => ambiguous; preserves legacy fallbackIsExternal.
+ */
+function classifyLegacyWallIsExternal(
+  segStart: { x: number; z: number },
+  segEnd: { x: number; z: number },
+  rooms: Room[],
+  fallbackIsExternal: boolean,
+): boolean {
+  const dx = segEnd.x - segStart.x;
+  const dz = segEnd.z - segStart.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.05) return fallbackIsExternal;
+  const nx = -dz / len;
+  const nz = dx / len;
+  const midPt = { x: (segStart.x + segEnd.x) * 0.5, z: (segStart.z + segEnd.z) * 0.5 };
+  const inPlusEnclosed = rooms.some(
+    (r) => !isSemiOpenSpace(r) && isPointInPolygon({ x: midPt.x + nx * 0.25, z: midPt.z + nz * 0.25 }, r.boundary),
+  );
+  const inMinusEnclosed = rooms.some(
+    (r) => !isSemiOpenSpace(r) && isPointInPolygon({ x: midPt.x - nx * 0.25, z: midPt.z - nz * 0.25 }, r.boundary),
+  );
+  if (inPlusEnclosed && inMinusEnclosed) return false;
+  if (inPlusEnclosed !== inMinusEnclosed) return true;
+  return fallbackIsExternal;
+}
+
 function splitAndDedupeLegacyWalls(floor: Floor): Wall[] {
   interface LegacyEdge {
     wall: Wall;
@@ -685,7 +790,7 @@ function splitAndDedupeLegacyWalls(floor: Floor): Wall[] {
       const dot = Math.abs(fam.ux * ux + fam.uz * uz);
       if (dot < 0.992) continue;
       const perp = Math.abs((a.x - fam.ox) * -fam.uz + (a.z - fam.oz) * fam.ux);
-      if (perp <= 0.14) return fam;
+      if (perp <= 0.08) return fam;
     }
     const fam: LegacyLineFamily = { ox: a.x, oz: a.z, ux, uz, edges: [] };
     families.push(fam);
@@ -706,9 +811,52 @@ function splitAndDedupeLegacyWalls(floor: Floor): Wall[] {
   const snapPoints = [...roomVertices, ...allLegacyEndpoints];
 
   const atomicWalls: Wall[] = [];
+  const usedWallIds = new Set<string>();
   let wallIdx = 0;
 
+  // First pass: preserve all non-overlapping wall families verbatim and record their IDs
+  // so newly split segments never collide with preserved wall IDs.
+  const overlappingFamilies: LegacyLineFamily[] = [];
   for (const fam of families) {
+    let hasOverlap = false;
+    for (let i = 0; i < fam.edges.length && !hasOverlap; i++) {
+      for (let j = i + 1; j < fam.edges.length; j++) {
+        const ov = Math.min(fam.edges[i].t1, fam.edges[j].t1) - Math.max(fam.edges[i].t0, fam.edges[j].t0);
+        if (ov > 0.05) {
+          hasOverlap = true;
+          break;
+        }
+      }
+    }
+    if (!hasOverlap) {
+      for (const edge of fam.edges) {
+        let id = edge.wall.id;
+        while (usedWallIds.has(id)) {
+          id = `${floor.id}-wall-${wallIdx++}`;
+        }
+        usedWallIds.add(id);
+        atomicWalls.push({
+          ...edge.wall,
+          id,
+          openingIds: [],
+        });
+      }
+    } else {
+      overlappingFamilies.push(fam);
+    }
+  }
+
+  const nextUniqueWallId = (): string => {
+    let candidate = `${floor.id}-wall-${wallIdx++}`;
+    while (usedWallIds.has(candidate)) {
+      candidate = `${floor.id}-wall-${wallIdx++}`;
+    }
+    usedWallIds.add(candidate);
+    return candidate;
+  };
+
+  // Second pass: split and deduplicate only families containing collinear overlaps.
+  for (const fam of overlappingFamilies) {
     const rawBreaks = fam.edges.flatMap((e) => [e.t0, e.t1]);
     const minT = Math.min(...rawBreaks);
     const maxT = Math.max(...rawBreaks);
@@ -755,22 +903,17 @@ function splitAndDedupeLegacyWalls(floor: Floor): Wall[] {
         z: Number((fam.oz + fam.uz * e).toFixed(3)),
       };
 
-      const midPt = { x: (segStart.x + segEnd.x) * 0.5, z: (segStart.z + segEnd.z) * 0.5 };
-      const nx = -fam.uz;
-      const nz = fam.ux;
-      const inPlus = floor.rooms.some((r) => isPointInPolygon({ x: midPt.x + nx * 0.25, z: midPt.z + nz * 0.25 }, r.boundary));
-      const inMinus = floor.rooms.some((r) => isPointInPolygon({ x: midPt.x - nx * 0.25, z: midPt.z - nz * 0.25 }, r.boundary));
-      const isExternal = best.isExternal || inPlus !== inMinus;
+      const isExternal = classifyLegacyWallIsExternal(segStart, segEnd, floor.rooms, best.isExternal);
 
       atomicWalls.push({
-        id: `${floor.id}-wall-${wallIdx++}`,
+        id: nextUniqueWallId(),
         floorId: floor.id,
         start: segStart,
         end: segEnd,
-        thickness: isExternal ? Math.max(best.thickness ?? 0.23, 0.23) : best.thickness ?? 0.14,
+        thickness: isExternal ? Math.max(best.thickness ?? 0.23, 0.23) : best.isExternal ? 0.14 : (best.thickness ?? 0.14),
         height: best.height ?? floor.height,
         isExternal,
-        materialId: best.materialId ?? (isExternal ? 'mat-paint-warm-white' : 'mat-paint-ivory-int'),
+        materialId: isExternal ? (best.materialId ?? 'mat-paint-warm-white') : (best.isExternal ? (best.interiorMaterialId ?? 'mat-paint-ivory-int') : (best.materialId ?? 'mat-paint-ivory-int')),
         interiorMaterialId: best.interiorMaterialId ?? 'mat-paint-ivory-int',
         openingIds: [],
         confidence: best.confidence ?? (isExternal ? 0.88 : 0.82),
@@ -827,8 +970,8 @@ export function rebuildLegacyBuildingGeometry(
       const oldDirX = Math.cos(oldAng);
       const oldDirZ = Math.sin(oldAng);
 
-      // Find best matching atomic wall collinear with & closest to the opening's world center
-      const ranked = atomicWalls
+      // Pass 1: exact/near match to the opening's world center
+      const rankedAll = atomicWalls
         .map((w) => {
           const wAng = wallAngle(w);
           const wx = Math.cos(wAng);
@@ -838,18 +981,50 @@ export function rebuildLegacyBuildingGeometry(
           const len = wallLength(w);
           return { wall: w, len, dist, parallel, wAng };
         })
-        .filter((c) => c.parallel > 0.85 && c.dist <= 0.35 && c.len >= Math.min(0.6, oldOp.width) + 0.1)
+        .filter((c) => c.parallel > 0.85 && c.len >= Math.min(0.6, oldOp.width) + 0.1);
+
+      const strictCandidates = rankedAll
+        .filter((c) => c.dist <= 0.35)
         .sort((a, b) => a.dist - b.dist || b.len - a.len);
 
+      // Pass 2: fallback to sibling collinear atomic segments covered by oldWall's original span
+      // (prevents dropping doors when overlapping legacy walls split and share a single segment).
+      const oldLen = wallLength(oldWall);
+      const hostSpanCandidates = rankedAll
+        .filter((c) => {
+          if (c.dist <= 0.35) return false;
+          const perpS = Math.abs((c.wall.start.x - oldWall.start.x) * -oldDirZ + (c.wall.start.z - oldWall.start.z) * oldDirX);
+          const perpE = Math.abs((c.wall.end.x - oldWall.start.x) * -oldDirZ + (c.wall.end.z - oldWall.start.z) * oldDirX);
+          if (perpS > 0.25 || perpE > 0.25) return false;
+          const ts = (c.wall.start.x - oldWall.start.x) * oldDirX + (c.wall.start.z - oldWall.start.z) * oldDirZ;
+          const te = (c.wall.end.x - oldWall.start.x) * oldDirX + (c.wall.end.z - oldWall.start.z) * oldDirZ;
+          const ov = Math.min(oldLen, Math.max(ts, te)) - Math.max(0, Math.min(ts, te));
+          return ov >= 0.55;
+        })
+        .sort((a, b) => a.dist - b.dist || b.len - a.len);
+
+      const ranked = [...strictCandidates, ...hostSpanCandidates];
+
+      // Try preserving exact original opening width first (matching the 0.05m jamb margin
+      // used by clampOpeningOffset/computeWallSegments) before falling back to shrinking.
+      const LEGACY_JAMB_MARGIN = 0.05;
+      const attempts = [
+        ...ranked.map((cand) => ({ cand, fitWidth: oldOp.width })),
+        ...ranked.map((cand) => ({
+          cand,
+          fitWidth: Math.min(oldOp.width, Math.max(0.45, cand.len - LEGACY_JAMB_MARGIN * 2)),
+        })),
+      ];
+
       let placed = false;
-      for (const cand of ranked) {
-        const fitWidth = Math.min(oldOp.width, Math.max(0.45, cand.len - 0.16));
+      for (const { cand, fitWidth } of attempts) {
+        if (cand.len + 1e-6 < fitWidth + LEGACY_JAMB_MARGIN * 2) continue;
         const proj =
           (midPt.x - cand.wall.start.x) * Math.cos(cand.wAng) +
           (midPt.z - cand.wall.start.z) * Math.sin(cand.wAng);
         const ratio = Math.max(0, Math.min(1, proj / Math.max(0.01, cand.len)));
         const existingOnWall = newOpenings.filter((o) => o.wallId === cand.wall.id);
-        const offset = chooseSafeOffsetAlongWall(cand.len, fitWidth, ratio, existingOnWall);
+        const offset = chooseSafeOffsetAlongWall(cand.len, fitWidth, ratio, existingOnWall, LEGACY_JAMB_MARGIN);
         if (offset === null) continue;
 
         const isExplicitLegacyEntrance =
@@ -860,10 +1035,14 @@ export function rebuildLegacyBuildingGeometry(
             (oldOp.type === 'door' || oldOp.type === 'gate') &&
             /\b(main|front|entry|entrance)\b/i.test(oldOp.label ?? ''));
 
+        // Do not overwrite a provably interior shared wall back to external from a stale legacy flag
         if (oldWall.isExternal && !cand.wall.isExternal) {
-          cand.wall.isExternal = true;
-          cand.wall.thickness = Math.max(cand.wall.thickness, oldWall.thickness);
-          cand.wall.materialId = oldWall.materialId;
+          const verifiedExt = classifyLegacyWallIsExternal(cand.wall.start, cand.wall.end, floor.rooms, true);
+          if (verifiedExt) {
+            cand.wall.isExternal = true;
+            cand.wall.thickness = Math.max(cand.wall.thickness, oldWall.thickness);
+            cand.wall.materialId = oldWall.materialId;
+          }
         }
 
         const nextOp: Opening = {

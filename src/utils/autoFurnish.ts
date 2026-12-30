@@ -78,6 +78,41 @@ function buildWindowClearances(floor: Floor): Rect2D[] {
   return clearances;
 }
 
+/**
+ * Builds conservative clearance zones around staircase footprints (including landing buffer)
+ * so auto-furnishing never blocks vertical circulation cores.
+ */
+function buildStaircaseClearances(floor: Floor, pad = 0.35): Rect2D[] {
+  const clearances: Rect2D[] = [];
+  for (const st of floor.staircases) {
+    const rot = st.rotation || 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const corners = [
+      { lx: 0, lz: 0 },
+      { lx: st.width, lz: 0 },
+      { lx: st.width, lz: st.length },
+      { lx: 0, lz: st.length },
+    ].map((c) => ({
+      x: st.position.x + c.lx * cos + c.lz * sin,
+      z: st.position.z - c.lx * sin + c.lz * cos,
+    }));
+    clearances.push({
+      minX: Math.min(...corners.map((c) => c.x)) - pad,
+      maxX: Math.max(...corners.map((c) => c.x)) + pad,
+      minZ: Math.min(...corners.map((c) => c.z)) - pad,
+      maxZ: Math.max(...corners.map((c) => c.z)) + pad,
+    });
+  }
+  return clearances;
+}
+
+interface FloorClearanceCache {
+  doorClearances: Rect2D[];
+  windowClearances: Rect2D[];
+  staircaseClearances: Rect2D[];
+}
+
 function tryPlace(
   placed: FurnitureItem[],
   occupied: Rect2D[],
@@ -196,7 +231,12 @@ function tryPlaceAny(
  * Room-aware automatic interior furnishing engine.
  * Respects room dimensions, door clearances, furniture AABB collisions, and walking paths.
  */
-export function autoFurnishRoom(room: Room, floor: Floor, accentMaterialId?: string): FurnitureItem[] {
+export function autoFurnishRoom(
+  room: Room,
+  floor: Floor,
+  accentMaterialId?: string,
+  precomputed?: FloorClearanceCache,
+): FurnitureItem[] {
   const bounds = computeRoomBounds(room.boundary);
   const roomRect: Rect2D = {
     minX: bounds.minX,
@@ -204,8 +244,11 @@ export function autoFurnishRoom(room: Room, floor: Floor, accentMaterialId?: str
     minZ: bounds.minZ,
     maxZ: bounds.maxZ,
   };
-  const doorClearances = buildDoorClearances(floor);
-  const windowClearances = buildWindowClearances(floor);
+  const staircaseClearances = precomputed ? precomputed.staircaseClearances : buildStaircaseClearances(floor);
+  const doorClearances = precomputed
+    ? [...precomputed.doorClearances, ...staircaseClearances]
+    : [...buildDoorClearances(floor), ...staircaseClearances];
+  const windowClearances = precomputed ? precomputed.windowClearances : buildWindowClearances(floor);
   const placed: FurnitureItem[] = [];
   const occupied: Rect2D[] = [];
   const safeCenter = getPolygonInteriorPoint(room.boundary);
@@ -761,17 +804,61 @@ export function autoFurnishRoom(room: Room, floor: Floor, accentMaterialId?: str
       break;
     }
 
-    default:
+    default: {
+      // Context-aware furnishing for study / office / library rooms classified as 'other'
+      if (room.type === 'other' && /\b(study|office|work ?room|library|den)\b/i.test(room.name)) {
+        tryPlaceAny(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-desk',
+          [
+            { pos: { x: bounds.minX + 0.55, z: cz }, rot: Math.PI / 2 },
+            { pos: { x: bounds.maxX - 0.55, z: cz }, rot: -Math.PI / 2 },
+            { pos: { x: cx, z: bounds.minZ + 0.55 }, rot: 0 },
+            { pos: { x: cx, z: bounds.maxZ - 0.55 }, rot: Math.PI },
+          ],
+          { pad: 0.12 },
+        );
+        if (w >= 2.2 && d >= 2.2) {
+          tryPlaceAny(
+            placed,
+            occupied,
+            roomRect,
+            doorClearances,
+            windowClearances,
+            room,
+            'asset-floor-lamp',
+            [
+              { pos: { x: bounds.maxX - 0.42, z: bounds.maxZ - 0.42 }, rot: 0 },
+              { pos: { x: bounds.minX + 0.42, z: bounds.maxZ - 0.42 }, rot: 0 },
+            ],
+          );
+        }
+      }
       break;
+    }
   }
 
-  return placed;
+  if (staircaseClearances.length === 0) return placed;
+  return placed.filter((item) => {
+    const r = makeRect(item.position, item.dimensions.width, item.dimensions.depth, item.rotation, 0);
+    return !staircaseClearances.some((sc) => rectsOverlap(r, sc));
+  });
 }
 
 export function autoFurnishFloor(floor: Floor): FurnitureItem[] {
+  const precomputed: FloorClearanceCache = {
+    doorClearances: buildDoorClearances(floor),
+    windowClearances: buildWindowClearances(floor),
+    staircaseClearances: buildStaircaseClearances(floor),
+  };
   const result: FurnitureItem[] = [];
   for (const room of floor.rooms) {
-    result.push(...autoFurnishRoom(room, floor));
+    result.push(...autoFurnishRoom(room, floor, undefined, precomputed));
   }
   return result;
 }

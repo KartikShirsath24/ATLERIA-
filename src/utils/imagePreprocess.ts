@@ -150,13 +150,33 @@ export async function preprocessImageForAnalysis(
     try {
       const id = ctx.getImageData(0, 0, outW, outH);
       const data = id.data;
-      let minLuma = 255;
-      let maxLuma = 0;
+      const hist = new Uint32Array(256);
+      let sampled = 0;
       const step = Math.max(1, Math.floor((outW * outH) / 16000)) * 4;
       for (let i = 0; i < data.length; i += step) {
-        const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        if (luma < minLuma) minLuma = luma;
-        if (luma > maxLuma) maxLuma = luma;
+        const luma = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        hist[Math.max(0, Math.min(255, luma))]++;
+        sampled++;
+      }
+      const lowTarget = Math.max(1, Math.floor(sampled * 0.01));
+      const highTarget = Math.max(lowTarget + 1, Math.floor(sampled * 0.99));
+      let acc = 0;
+      let minLuma = 0;
+      let maxLuma = 255;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= lowTarget) {
+          minLuma = v;
+          break;
+        }
+      }
+      acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= highTarget) {
+          maxLuma = v;
+          break;
+        }
       }
       const range = maxLuma - minLuma;
       if (range > 20 && range < 180) {

@@ -1,0 +1,2576 @@
+{
+  "id": "proj-90dce90f",
+  "name": "Plan B Villa Test",
+  "description": "E2E test upload for plan_b_villa.jpg",
+  "status": "needs_calibration",
+  "createdAt": "2026-12-27T15:40:30.322Z",
+  "lastModified": "2026-12-29T13:06:47.812Z",
+  "uploadedPlans": [
+    {
+      "id": "plan-88c717d6",
+      "projectId": "proj-90dce90f",
+      "fileName": "plan_b_villa.jpg",
+      "mimeType": "image/jpeg",
+      "dataUrl": "/api/uploads/proj-90dce90f-8a337a5b.jpg",
+      "serverPath": "proj-90dce90f-8a337a5b.jpg",
+      "widthPx": 1024,
+      "heightPx": 1024,
+      "fileSizeBytes": 390466,
+      "assignedFloorIds": [
+        "floor-0"
+      ],
+      "floorRegionHint": "full",
+      "rotationDeg": 0,
+      "brightness": 100,
+      "contrast": 100,
+      "processingStatus": "completed",
+      "uploadedAt": "2026-12-27T15:40:30.353Z",
+      "analyzedRevisionId": "rev-1-54f2d3"
+    }
+  ],
+  "customMaterials": [
+    {
+      "id": "mat-marble-ivory",
+      "name": "Statuario Ivory Marble",
+      "category": "marble",
+      "baseColor": "#c9c3b8",
+      "secondaryColor": "#857d71",
+      "roughness": 0.24,
+      "metalness": 0.04,
+      "bumpScale": 0.01,
+      "textureScale": 2.2,
+      "description": "Honed luxury marble with soft warm grey veining for living spaces and lobbies."
+    },
+    {
+      "id": "mat-granite-charcoal",
+      "name": "Deccan Black Granite",
+      "category": "granite",
+      "baseColor": "#2c2f34",
+      "secondaryColor": "#4c5158",
+      "roughness": 0.24,
+      "metalness": 0.08,
+      "bumpScale": 0.015,
+      "textureScale": 3,
+      "description": "Speckled dark granite suited for kitchen countertops, steps, and exterior plinths."
+    },
+    {
+      "id": "mat-wood-teak",
+      "name": "Burmese Warm Teak",
+      "category": "wood",
+      "baseColor": "#7a5233",
+      "secondaryColor": "#543620",
+      "roughness": 0.48,
+      "metalness": 0.02,
+      "bumpScale": 0.025,
+      "textureScale": 1.8,
+      "description": "Rich natural teak timber ideal for louvers, doors, cabinetry, and ceiling soffits."
+    },
+    {
+      "id": "mat-wood-oak",
+      "name": "Smoked Engineered Oak",
+      "category": "engineered_wood",
+      "baseColor": "#a3825c",
+      "secondaryColor": "#7d6142",
+      "roughness": 0.42,
+      "metalness": 0,
+      "bumpScale": 0.02,
+      "textureScale": 2.4,
+      "description": "Wide-plank engineered wood flooring with subtle grain variation for bedrooms."
+    },
+    {
+      "id": "mat-wood-walnut",
+      "name": "American Walnut",
+      "category": "wood",
+      "baseColor": "#4a3527",
+      "secondaryColor": "#2f2017",
+      "roughness": 0.44,
+      "metalness": 0.03,
+      "bumpScale": 0.022,
+      "textureScale": 2,
+      "description": "Deep walnut finish for contemporary furniture, sideboards, and feature panels."
+    },
+    {
+      "id": "mat-concrete-arch",
+      "name": "Board-Formed Concrete",
+      "category": "concrete",
+      "baseColor": "#7d8084",
+      "secondaryColor": "#63666a",
+      "roughness": 0.82,
+      "metalness": 0.02,
+      "bumpScale": 0.045,
+      "textureScale": 1.5,
+      "description": "Architectural fair-faced concrete for slabs, parapets, and minimalist facades."
+    },
+    {
+      "id": "mat-stone-travertine",
+      "name": "Honed Kota Limestone",
+      "category": "stone",
+      "baseColor": "#b5ab9a",
+      "secondaryColor": "#918776",
+      "roughness": 0.72,
+      "metalness": 0,
+      "bumpScale": 0.04,
+      "textureScale": 2,
+      "description": "Natural textured limestone suited for exterior cladding, verandahs, and driveways."
+    },
+    {
+      "id": "mat-stone-slate",
+      "name": "Cobble Basalt Stone",
+      "category": "stone",
+      "baseColor": "#4b4e54",
+      "secondaryColor": "#36393e",
+      "roughness": 0.85,
+      "metalness": 0.02,
+      "bumpScale": 0.055,
+      "textureScale": 2.8,
+      "description": "Textured exterior basalt pavers for parking porticos and courtyard pathways."
+    },
+    {
+      "id": "mat-tile-ceramic",
+      "name": "Sandstone Ceramic Tile",
+      "category": "ceramic_tile",
+      "baseColor": "#cfc6b8",
+      "secondaryColor": "#a89f92",
+      "roughness": 0.36,
+      "metalness": 0.02,
+      "bumpScale": 0.02,
+      "textureScale": 3.2,
+      "description": "Large-format rectified ceramic tile for kitchens, utilities, and wet areas."
+    },
+    {
+      "id": "mat-tile-bath",
+      "name": "Mist Grey Porcelain",
+      "category": "ceramic_tile",
+      "baseColor": "#8d949b",
+      "secondaryColor": "#6f767e",
+      "roughness": 0.42,
+      "metalness": 0.02,
+      "bumpScale": 0.018,
+      "textureScale": 3,
+      "description": "Slip-resistant matte porcelain tile for bathrooms and utility rooms."
+    },
+    {
+      "id": "mat-glass-clear",
+      "name": "Architectural Clear Glass",
+      "category": "glass",
+      "baseColor": "#b8ced6",
+      "roughness": 0.06,
+      "metalness": 0.1,
+      "bumpScale": 0,
+      "textureScale": 1,
+      "opacity": 0.34,
+      "description": "Low-iron architectural glazing for windows, sliding doors, and balcony rails."
+    },
+    {
+      "id": "mat-metal-bronze",
+      "name": "Anodized Dark Bronze",
+      "category": "metal",
+      "baseColor": "#2c2926",
+      "roughness": 0.28,
+      "metalness": 0.88,
+      "bumpScale": 0.006,
+      "textureScale": 1.5,
+      "description": "Precision extruded aluminum finish for window frames, railings, and hardware."
+    },
+    {
+      "id": "mat-metal-brass",
+      "name": "Brushed Architectural Brass",
+      "category": "metal",
+      "baseColor": "#c39c58",
+      "roughness": 0.22,
+      "metalness": 0.92,
+      "bumpScale": 0.005,
+      "textureScale": 1.5,
+      "description": "Warm satin brass accent for light fixtures, handles, and interior trims."
+    },
+    {
+      "id": "mat-paint-warm-white",
+      "name": "Alabaster Lime Plaster",
+      "category": "paint",
+      "baseColor": "#cac4ba",
+      "secondaryColor": "#b7b0a5",
+      "roughness": 0.88,
+      "metalness": 0,
+      "bumpScale": 0.015,
+      "textureScale": 2,
+      "description": "Soft matte mineral plaster for warm contemporary exterior and interior walls."
+    },
+    {
+      "id": "mat-paint-greige",
+      "name": "Warm Graphite Stucco",
+      "category": "paint",
+      "baseColor": "#52565e",
+      "secondaryColor": "#43464d",
+      "roughness": 0.86,
+      "metalness": 0,
+      "bumpScale": 0.018,
+      "textureScale": 2,
+      "description": "Architectural charcoal stucco finish for accent elevations and feature walls."
+    },
+    {
+      "id": "mat-paint-ivory-int",
+      "name": "Warm Linen Interior",
+      "category": "paint",
+      "baseColor": "#c8c0b4",
+      "secondaryColor": "#bab2a5",
+      "roughness": 0.9,
+      "metalness": 0,
+      "bumpScale": 0.009,
+      "textureScale": 2.5,
+      "description": "Low-sheen neutral emulsion designed for interior rooms and ceilings."
+    },
+    {
+      "id": "mat-paint-sage",
+      "name": "Muted Olive Plaster",
+      "category": "paint",
+      "baseColor": "#6f7869",
+      "secondaryColor": "#60685b",
+      "roughness": 0.88,
+      "metalness": 0,
+      "bumpScale": 0.012,
+      "textureScale": 2,
+      "description": "Restrained organic accent paint for bedrooms and calm lounge spaces."
+    },
+    {
+      "id": "mat-paint-terracotta",
+      "name": "Sienna Clay Wash",
+      "category": "paint",
+      "baseColor": "#9b6b52",
+      "secondaryColor": "#845943",
+      "roughness": 0.9,
+      "metalness": 0,
+      "bumpScale": 0.016,
+      "textureScale": 2,
+      "description": "Earthy matte clay tone suited for Indian contemporary accent walls."
+    },
+    {
+      "id": "mat-fabric-boucle",
+      "name": "Oatmeal Linen Weave",
+      "category": "fabric",
+      "baseColor": "#c8c0b3",
+      "secondaryColor": "#aba294",
+      "roughness": 0.94,
+      "metalness": 0,
+      "bumpScale": 0.03,
+      "textureScale": 4,
+      "description": "Woven matte upholstery fabric for sofas, lounge chairs, and drapery."
+    },
+    {
+      "id": "mat-fabric-charcoal",
+      "name": "Slate Tweed Upholstery",
+      "category": "fabric",
+      "baseColor": "#484d55",
+      "secondaryColor": "#3a3e45",
+      "roughness": 0.92,
+      "metalness": 0,
+      "bumpScale": 0.028,
+      "textureScale": 4.2,
+      "description": "Durable dark woven fabric suited for beds, dining chairs, and rugs."
+    },
+    {
+      "id": "mat-leather-cognac",
+      "name": "Saddle Cognac Leather",
+      "category": "leather",
+      "baseColor": "#7a4b2a",
+      "secondaryColor": "#5c361d",
+      "roughness": 0.38,
+      "metalness": 0.02,
+      "bumpScale": 0.014,
+      "textureScale": 3,
+      "description": "Supple full-grain leather with soft sheen for statement lounge seating."
+    }
+  ],
+  "renders": [],
+  "aiNotes": [
+    "Source drawing: plan_b_villa.jpg (plan-88c717d6) · Model: gemini-3.5-flash-lite (minimal) [cached]",
+    "Single-story residential layout",
+    "Contains 1 master bedroom, 2 standard bedrooms, a study, kitchen, and multiple bathrooms",
+    "Includes a central living hall and dining area",
+    "No staircase present"
+  ],
+  "building": {
+    "id": "bldg-81fa0536",
+    "buildingType": "residential",
+    "architecturalStyle": "modern single-story villa",
+    "units": "metric",
+    "footprint": {
+      "width": 17.5,
+      "depth": 5
+    },
+    "plotDimensions": {
+      "width": 24,
+      "depth": 13.5
+    },
+    "floors": [
+      {
+        "id": "floor-0",
+        "name": "Ground Floor",
+        "level": 0,
+        "elevation": 0,
+        "height": 3.1,
+        "slabThickness": 0.2,
+        "rooms": [
+          {
+            "id": "floor-0-room-0",
+            "name": "Study",
+            "type": "other",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 0,
+                "z": 0
+              },
+              {
+                "x": 3,
+                "z": 0
+              },
+              {
+                "x": 3,
+                "z": 2.5
+              },
+              {
+                "x": 0,
+                "z": 2.5
+              }
+            ],
+            "area": 7.5,
+            "dimensions": {
+              "width": 3,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-2"
+            ],
+            "wallIds": [
+              "floor-0-wall-0",
+              "floor-0-wall-1",
+              "floor-0-wall-2",
+              "floor-0-wall-3",
+              "floor-0-wall-10"
+            ],
+            "openingIds": [
+              "floor-0-op-0",
+              "floor-0-op-1"
+            ],
+            "floorMaterialId": "mat-stone-travertine",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.95,
+            "source": "detected",
+            "notes": "Left side upper study room"
+          },
+          {
+            "id": "floor-0-room-1",
+            "name": "Unclassified Room",
+            "type": "unclassified",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 0,
+                "z": 2.5
+              },
+              {
+                "x": 3,
+                "z": 2.5
+              },
+              {
+                "x": 3,
+                "z": 5
+              },
+              {
+                "x": 0,
+                "z": 5
+              }
+            ],
+            "area": 7.5,
+            "dimensions": {
+              "width": 3,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-2"
+            ],
+            "wallIds": [
+              "floor-0-wall-2",
+              "floor-0-wall-4",
+              "floor-0-wall-5",
+              "floor-0-wall-6",
+              "floor-0-wall-10"
+            ],
+            "openingIds": [
+              "floor-0-op-2",
+              "floor-0-op-3"
+            ],
+            "floorMaterialId": "mat-stone-travertine",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.95,
+            "source": "unknown",
+            "notes": "Left side lower study room"
+          },
+          {
+            "id": "floor-0-room-2",
+            "name": "Living Hall",
+            "type": "living",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 3,
+                "z": 0
+              },
+              {
+                "x": 6.5,
+                "z": 0
+              },
+              {
+                "x": 6.5,
+                "z": 5
+              },
+              {
+                "x": 3,
+                "z": 5
+              }
+            ],
+            "area": 17.5,
+            "dimensions": {
+              "width": 3.5,
+              "depth": 5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-0",
+              "floor-0-room-1"
+            ],
+            "wallIds": [
+              "floor-0-wall-1",
+              "floor-0-wall-4",
+              "floor-0-wall-7",
+              "floor-0-wall-8",
+              "floor-0-wall-9",
+              "floor-0-wall-10",
+              "floor-0-wall-14",
+              "floor-0-wall-17"
+            ],
+            "openingIds": [
+              "floor-0-op-0",
+              "floor-0-op-2",
+              "floor-0-op-4"
+            ],
+            "floorMaterialId": "mat-marble-ivory",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.98,
+            "source": "detected",
+            "notes": "Main central living hall"
+          },
+          {
+            "id": "floor-0-room-3",
+            "name": "Dining",
+            "type": "dining",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 6.5,
+                "z": 0
+              },
+              {
+                "x": 9,
+                "z": 0
+              },
+              {
+                "x": 9,
+                "z": 2.5
+              },
+              {
+                "x": 6.5,
+                "z": 2.5
+              }
+            ],
+            "area": 6.25,
+            "dimensions": {
+              "width": 2.5,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-4"
+            ],
+            "wallIds": [
+              "floor-0-wall-8",
+              "floor-0-wall-11",
+              "floor-0-wall-12",
+              "floor-0-wall-13",
+              "floor-0-wall-14"
+            ],
+            "openingIds": [
+              "floor-0-op-5",
+              "floor-0-op-6"
+            ],
+            "floorMaterialId": "mat-marble-ivory",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.98,
+            "source": "detected",
+            "notes": "Dining area adjacent to living hall"
+          },
+          {
+            "id": "floor-0-room-4",
+            "name": "Kitchen",
+            "type": "kitchen",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 6.5,
+                "z": 2.5
+              },
+              {
+                "x": 9,
+                "z": 2.5
+              },
+              {
+                "x": 9,
+                "z": 5
+              },
+              {
+                "x": 6.5,
+                "z": 5
+              }
+            ],
+            "area": 6.25,
+            "dimensions": {
+              "width": 2.5,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-3",
+              "floor-0-room-5"
+            ],
+            "wallIds": [
+              "floor-0-wall-8",
+              "floor-0-wall-13",
+              "floor-0-wall-15",
+              "floor-0-wall-16",
+              "floor-0-wall-17"
+            ],
+            "openingIds": [
+              "floor-0-op-6",
+              "floor-0-op-7"
+            ],
+            "floorMaterialId": "mat-tile-ceramic",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.98,
+            "source": "detected",
+            "notes": "Kitchen space"
+          },
+          {
+            "id": "floor-0-room-5",
+            "name": "Bathroom",
+            "type": "bathroom",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 9,
+                "z": 2.5
+              },
+              {
+                "x": 11,
+                "z": 2.5
+              },
+              {
+                "x": 11,
+                "z": 5
+              },
+              {
+                "x": 9,
+                "z": 5
+              }
+            ],
+            "area": 5,
+            "dimensions": {
+              "width": 2,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-4",
+              "floor-0-room-6",
+              "floor-0-room-7"
+            ],
+            "wallIds": [
+              "floor-0-wall-15",
+              "floor-0-wall-18",
+              "floor-0-wall-19",
+              "floor-0-wall-20",
+              "floor-0-wall-26"
+            ],
+            "openingIds": [
+              "floor-0-op-7",
+              "floor-0-op-8",
+              "floor-0-op-11"
+            ],
+            "floorMaterialId": "mat-tile-bath",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.95,
+            "source": "detected",
+            "notes": "Lower bathroom"
+          },
+          {
+            "id": "floor-0-room-6",
+            "name": "Bedroom 2",
+            "type": "bedroom",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 11,
+                "z": 2.5
+              },
+              {
+                "x": 14,
+                "z": 2.5
+              },
+              {
+                "x": 14,
+                "z": 5
+              },
+              {
+                "x": 11,
+                "z": 5
+              }
+            ],
+            "area": 7.5,
+            "dimensions": {
+              "width": 3,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-5",
+              "floor-0-room-7",
+              "floor-0-room-8",
+              "floor-0-room-9"
+            ],
+            "wallIds": [
+              "floor-0-wall-19",
+              "floor-0-wall-21",
+              "floor-0-wall-22",
+              "floor-0-wall-23",
+              "floor-0-wall-26",
+              "floor-0-wall-29",
+              "floor-0-wall-33"
+            ],
+            "openingIds": [
+              "floor-0-op-9",
+              "floor-0-op-11",
+              "floor-0-op-15"
+            ],
+            "floorMaterialId": "mat-wood-oak",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.98,
+            "source": "detected",
+            "notes": "Lower secondary bedroom"
+          },
+          {
+            "id": "floor-0-room-7",
+            "name": "Bedroom 3",
+            "type": "bedroom",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 9,
+                "z": 0
+              },
+              {
+                "x": 12,
+                "z": 0
+              },
+              {
+                "x": 12,
+                "z": 2.5
+              },
+              {
+                "x": 9,
+                "z": 2.5
+              }
+            ],
+            "area": 7.5,
+            "dimensions": {
+              "width": 3,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-5",
+              "floor-0-room-6",
+              "floor-0-room-8"
+            ],
+            "wallIds": [
+              "floor-0-wall-12",
+              "floor-0-wall-18",
+              "floor-0-wall-21",
+              "floor-0-wall-24",
+              "floor-0-wall-25",
+              "floor-0-wall-26"
+            ],
+            "openingIds": [
+              "floor-0-op-8",
+              "floor-0-op-9",
+              "floor-0-op-10",
+              "floor-0-op-11"
+            ],
+            "floorMaterialId": "mat-wood-oak",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.98,
+            "source": "detected",
+            "notes": "Upper secondary bedroom"
+          },
+          {
+            "id": "floor-0-room-8",
+            "name": "Bathroom",
+            "type": "bathroom",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 12,
+                "z": 0
+              },
+              {
+                "x": 14,
+                "z": 0
+              },
+              {
+                "x": 14,
+                "z": 2.5
+              },
+              {
+                "x": 12,
+                "z": 2.5
+              }
+            ],
+            "area": 5,
+            "dimensions": {
+              "width": 2,
+              "depth": 2.5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-6",
+              "floor-0-room-7",
+              "floor-0-room-9"
+            ],
+            "wallIds": [
+              "floor-0-wall-21",
+              "floor-0-wall-25",
+              "floor-0-wall-27",
+              "floor-0-wall-28",
+              "floor-0-wall-29",
+              "floor-0-wall-33"
+            ],
+            "openingIds": [
+              "floor-0-op-9",
+              "floor-0-op-10",
+              "floor-0-op-12",
+              "floor-0-op-15"
+            ],
+            "floorMaterialId": "mat-tile-bath",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.95,
+            "source": "detected",
+            "notes": "Upper bathroom"
+          },
+          {
+            "id": "floor-0-room-9",
+            "name": "Master Bedroom",
+            "type": "bedroom",
+            "floorId": "floor-0",
+            "boundary": [
+              {
+                "x": 14,
+                "z": 0
+              },
+              {
+                "x": 17.5,
+                "z": 0
+              },
+              {
+                "x": 17.5,
+                "z": 5
+              },
+              {
+                "x": 14,
+                "z": 5
+              }
+            ],
+            "area": 17.5,
+            "dimensions": {
+              "width": 3.5,
+              "depth": 5
+            },
+            "height": 3.1,
+            "connectedRooms": [
+              "floor-0-room-6",
+              "floor-0-room-8"
+            ],
+            "wallIds": [
+              "floor-0-wall-22",
+              "floor-0-wall-28",
+              "floor-0-wall-30",
+              "floor-0-wall-31",
+              "floor-0-wall-32",
+              "floor-0-wall-33"
+            ],
+            "openingIds": [
+              "floor-0-op-13",
+              "floor-0-op-14",
+              "floor-0-op-15"
+            ],
+            "floorMaterialId": "mat-wood-oak",
+            "wallMaterialId": "mat-paint-ivory-int",
+            "confidence": 0.99,
+            "source": "detected",
+            "notes": "Master suite spanning full right side height"
+          }
+        ],
+        "walls": [
+          {
+            "id": "floor-0-wall-0",
+            "floorId": "floor-0",
+            "start": {
+              "x": 0,
+              "z": 0
+            },
+            "end": {
+              "x": 3,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-1",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 0
+            },
+            "end": {
+              "x": 3,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-0"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-2",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 2.5
+            },
+            "end": {
+              "x": 0,
+              "z": 2.5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-3",
+            "floorId": "floor-0",
+            "start": {
+              "x": 0,
+              "z": 2.5
+            },
+            "end": {
+              "x": 0,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-1"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-4",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 2.5
+            },
+            "end": {
+              "x": 3,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-2"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-5",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 5
+            },
+            "end": {
+              "x": 0,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-6",
+            "floorId": "floor-0",
+            "start": {
+              "x": 0,
+              "z": 5
+            },
+            "end": {
+              "x": 0,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-3"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-7",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 0
+            },
+            "end": {
+              "x": 6.5,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-8",
+            "floorId": "floor-0",
+            "start": {
+              "x": 6.5,
+              "z": 0
+            },
+            "end": {
+              "x": 6.5,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-9",
+            "floorId": "floor-0",
+            "start": {
+              "x": 6.5,
+              "z": 5
+            },
+            "end": {
+              "x": 3,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-4"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-10",
+            "floorId": "floor-0",
+            "start": {
+              "x": 3,
+              "z": 5
+            },
+            "end": {
+              "x": 3,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-11",
+            "floorId": "floor-0",
+            "start": {
+              "x": 6.5,
+              "z": 0
+            },
+            "end": {
+              "x": 9,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-5"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-12",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 0
+            },
+            "end": {
+              "x": 9,
+              "z": 2.5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-13",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 2.5
+            },
+            "end": {
+              "x": 6.5,
+              "z": 2.5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-6"
+            ],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-14",
+            "floorId": "floor-0",
+            "start": {
+              "x": 6.5,
+              "z": 2.5
+            },
+            "end": {
+              "x": 6.5,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-15",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 2.5
+            },
+            "end": {
+              "x": 9,
+              "z": 5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-7"
+            ],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-16",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 5
+            },
+            "end": {
+              "x": 6.5,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-17",
+            "floorId": "floor-0",
+            "start": {
+              "x": 6.5,
+              "z": 5
+            },
+            "end": {
+              "x": 6.5,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-18",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 2.5
+            },
+            "end": {
+              "x": 11,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-8"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-19",
+            "floorId": "floor-0",
+            "start": {
+              "x": 11,
+              "z": 2.5
+            },
+            "end": {
+              "x": 11,
+              "z": 5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-20",
+            "floorId": "floor-0",
+            "start": {
+              "x": 11,
+              "z": 5
+            },
+            "end": {
+              "x": 9,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-21",
+            "floorId": "floor-0",
+            "start": {
+              "x": 11,
+              "z": 2.5
+            },
+            "end": {
+              "x": 14,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-9"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-22",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 2.5
+            },
+            "end": {
+              "x": 14,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-23",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 5
+            },
+            "end": {
+              "x": 11,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-24",
+            "floorId": "floor-0",
+            "start": {
+              "x": 9,
+              "z": 0
+            },
+            "end": {
+              "x": 12,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-25",
+            "floorId": "floor-0",
+            "start": {
+              "x": 12,
+              "z": 0
+            },
+            "end": {
+              "x": 12,
+              "z": 2.5
+            },
+            "thickness": 0.14,
+            "height": 3.1,
+            "isExternal": false,
+            "materialId": "mat-paint-ivory-int",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-10"
+            ],
+            "confidence": 0.78,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-26",
+            "floorId": "floor-0",
+            "start": {
+              "x": 12,
+              "z": 2.5
+            },
+            "end": {
+              "x": 9,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-11"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-27",
+            "floorId": "floor-0",
+            "start": {
+              "x": 12,
+              "z": 0
+            },
+            "end": {
+              "x": 14,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-12"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-28",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 0
+            },
+            "end": {
+              "x": 14,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-29",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 2.5
+            },
+            "end": {
+              "x": 12,
+              "z": 2.5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-30",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 0
+            },
+            "end": {
+              "x": 17.5,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-13"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-31",
+            "floorId": "floor-0",
+            "start": {
+              "x": 17.5,
+              "z": 0
+            },
+            "end": {
+              "x": 17.5,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-14"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-32",
+            "floorId": "floor-0",
+            "start": {
+              "x": 17.5,
+              "z": 5
+            },
+            "end": {
+              "x": 14,
+              "z": 5
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [],
+            "confidence": 0.86,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-wall-33",
+            "floorId": "floor-0",
+            "start": {
+              "x": 14,
+              "z": 5
+            },
+            "end": {
+              "x": 14,
+              "z": 0
+            },
+            "thickness": 0.23,
+            "height": 3.1,
+            "isExternal": true,
+            "materialId": "mat-paint-warm-white",
+            "interiorMaterialId": "mat-paint-ivory-int",
+            "openingIds": [
+              "floor-0-op-15"
+            ],
+            "confidence": 0.86,
+            "source": "inferred"
+          }
+        ],
+        "openings": [
+          {
+            "id": "floor-0-op-0",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-1",
+            "type": "door",
+            "offsetAlongWall": 1.25,
+            "width": 0.9,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-1",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-3",
+            "type": "window",
+            "offsetAlongWall": 1.25,
+            "width": 1.5,
+            "height": 1.35,
+            "sillHeight": 0.9,
+            "direction": "fixed",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-2",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-4",
+            "type": "door",
+            "offsetAlongWall": 1.25,
+            "width": 0.9,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-3",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-6",
+            "type": "window",
+            "offsetAlongWall": 1.25,
+            "width": 1.5,
+            "height": 1.35,
+            "sillHeight": 0.9,
+            "direction": "fixed",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-4",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-9",
+            "type": "door",
+            "offsetAlongWall": 1.75,
+            "width": 1,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-5",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-11",
+            "type": "window",
+            "offsetAlongWall": 1.25,
+            "width": 1.5,
+            "height": 1.35,
+            "sillHeight": 0.9,
+            "direction": "fixed",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-6",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-13",
+            "type": "door",
+            "offsetAlongWall": 1.25,
+            "width": 0.9,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-7",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-15",
+            "type": "door",
+            "offsetAlongWall": 1.25,
+            "width": 0.8,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-8",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-18",
+            "type": "door",
+            "offsetAlongWall": 1,
+            "width": 0.8,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-9",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-21",
+            "type": "door",
+            "offsetAlongWall": 1.5,
+            "width": 0.9,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-10",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-25",
+            "type": "door",
+            "offsetAlongWall": 1.25,
+            "width": 0.8,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-11",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-26",
+            "type": "door",
+            "offsetAlongWall": 1.5,
+            "width": 0.9,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-12",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-27",
+            "type": "door",
+            "offsetAlongWall": 1,
+            "width": 0.8,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-13",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-30",
+            "type": "window",
+            "offsetAlongWall": 1.75,
+            "width": 1.5,
+            "height": 1.35,
+            "sillHeight": 0.9,
+            "direction": "fixed",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-14",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-31",
+            "type": "window",
+            "offsetAlongWall": 2.5,
+            "width": 1.5,
+            "height": 1.35,
+            "sillHeight": 0.9,
+            "direction": "fixed",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          },
+          {
+            "id": "floor-0-op-15",
+            "floorId": "floor-0",
+            "wallId": "floor-0-wall-33",
+            "type": "door",
+            "offsetAlongWall": 2.5,
+            "width": 1,
+            "height": 2.15,
+            "sillHeight": 0,
+            "direction": "inward_right",
+            "frameMaterialId": "mat-metal-bronze",
+            "confidence": 0.9,
+            "source": "detected"
+          }
+        ],
+        "staircases": [],
+        "columns": [
+          {
+            "id": "floor-0-col-0",
+            "floorId": "floor-0",
+            "position": {
+              "x": 0,
+              "z": 0
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-1",
+            "floorId": "floor-0",
+            "position": {
+              "x": 3,
+              "z": 0
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-2",
+            "floorId": "floor-0",
+            "position": {
+              "x": 3,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-3",
+            "floorId": "floor-0",
+            "position": {
+              "x": 0,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-4",
+            "floorId": "floor-0",
+            "position": {
+              "x": 3,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-5",
+            "floorId": "floor-0",
+            "position": {
+              "x": 0,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-6",
+            "floorId": "floor-0",
+            "position": {
+              "x": 6.5,
+              "z": 0
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-7",
+            "floorId": "floor-0",
+            "position": {
+              "x": 6.5,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-8",
+            "floorId": "floor-0",
+            "position": {
+              "x": 9,
+              "z": 0
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 9,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-10",
+            "floorId": "floor-0",
+            "position": {
+              "x": 6.5,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-11",
+            "floorId": "floor-0",
+            "position": {
+              "x": 9,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-12",
+            "floorId": "floor-0",
+            "position": {
+              "x": 11,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-13",
+            "floorId": "floor-0",
+            "position": {
+              "x": 11,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-14",
+            "floorId": "floor-0",
+            "position": {
+              "x": 14,
+              "z": 2.5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          },
+          {
+            "id": "floor-0-col-15",
+            "floorId": "floor-0",
+            "position": {
+              "x": 14,
+              "z": 5
+            },
+            "width": 0.26,
+            "depth": 0.26,
+            "height": 3.1,
+            "materialId": "mat-concrete-arch",
+            "confidence": 0.68,
+            "source": "inferred"
+          }
+        ],
+        "furniture": [
+          {
+            "id": "furn-floor-0-room-2-asset-rug-large-0",
+            "assetId": "asset-rug-large",
+            "name": "Handwoven Wool Area Rug",
+            "category": "rug",
+            "roomId": "floor-0-room-2",
+            "floorId": "floor-0",
+            "position": {
+              "x": 4.75,
+              "z": 2.5
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 2.6,
+              "depth": 1.8,
+              "height": 0.025
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#8d8478",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-2-asset-sofa-3seat-1",
+            "assetId": "asset-sofa-3seat",
+            "name": "Architectural 3-Seater Sofa",
+            "category": "sofa",
+            "roomId": "floor-0-room-2",
+            "floorId": "floor-0",
+            "position": {
+              "x": 4.75,
+              "z": 4.15
+            },
+            "rotation": 3.1416,
+            "dimensions": {
+              "width": 2.3,
+              "depth": 0.92,
+              "height": 0.8
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#5c554c",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-2-asset-coffee-table-2",
+            "assetId": "asset-coffee-table",
+            "name": "Travertine Coffee Table",
+            "category": "coffee_table",
+            "roomId": "floor-0-room-2",
+            "floorId": "floor-0",
+            "position": {
+              "x": 4.75,
+              "z": 2.55
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 1.25,
+              "depth": 0.7,
+              "height": 0.38
+            },
+            "primaryMaterialId": "mat-stone-travertine",
+            "accentColor": "#2c2926",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-2-asset-tv-unit-3",
+            "assetId": "asset-tv-unit",
+            "name": "Fluted Media Console & TV",
+            "category": "tv_unit",
+            "roomId": "floor-0-room-2",
+            "floorId": "floor-0",
+            "position": {
+              "x": 4.75,
+              "z": 0.42
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 2,
+              "depth": 0.42,
+              "height": 1.35
+            },
+            "primaryMaterialId": "mat-wood-walnut",
+            "accentColor": "#1a1c20",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-3-asset-dining-6-0",
+            "assetId": "asset-dining-6",
+            "name": "6-Seater Dining Table Set",
+            "category": "dining_table",
+            "roomId": "floor-0-room-3",
+            "floorId": "floor-0",
+            "position": {
+              "x": 7.75,
+              "z": 1.25
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 1.95,
+              "depth": 1.35,
+              "height": 0.78
+            },
+            "primaryMaterialId": "mat-wood-teak",
+            "accentColor": "#484d55",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-4-asset-kitchen-stove-0",
+            "assetId": "asset-kitchen-stove",
+            "name": "Hob & Built-in Oven Unit",
+            "category": "stove",
+            "roomId": "floor-0-room-4",
+            "floorId": "floor-0",
+            "position": {
+              "x": 8.48,
+              "z": 4.05
+            },
+            "rotation": -1.5708,
+            "dimensions": {
+              "width": 0.9,
+              "depth": 0.65,
+              "height": 0.92
+            },
+            "primaryMaterialId": "mat-metal-bronze",
+            "accentColor": "#c39c58",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-4-asset-fridge-1",
+            "assetId": "asset-fridge",
+            "name": "Double-Door Refrigerator",
+            "category": "refrigerator",
+            "roomId": "floor-0-room-4",
+            "floorId": "floor-0",
+            "position": {
+              "x": 7.1,
+              "z": 4.38
+            },
+            "rotation": 3.1416,
+            "dimensions": {
+              "width": 0.85,
+              "depth": 0.72,
+              "height": 1.82
+            },
+            "primaryMaterialId": "mat-metal-bronze",
+            "accentColor": "#b5b8bc",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-5-asset-toilet-0",
+            "assetId": "asset-toilet",
+            "name": "Wall-Hung WC & Cistern",
+            "category": "toilet",
+            "roomId": "floor-0-room-5",
+            "floorId": "floor-0",
+            "position": {
+              "x": 9.42,
+              "z": 3.02
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 0.44,
+              "depth": 0.66,
+              "height": 0.82
+            },
+            "primaryMaterialId": "mat-paint-warm-white",
+            "accentColor": "#b8ced6",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-6-asset-bed-queen-0",
+            "assetId": "asset-bed-queen",
+            "name": "Teak Queen Bed",
+            "category": "bed",
+            "roomId": "floor-0-room-6",
+            "floorId": "floor-0",
+            "position": {
+              "x": 12.44,
+              "z": 3.78
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 1.65,
+              "depth": 2.05,
+              "height": 1.05
+            },
+            "primaryMaterialId": "mat-wood-teak",
+            "accentColor": "#c9c2b8",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-6-asset-rug-large-1",
+            "assetId": "asset-rug-large",
+            "name": "Handwoven Wool Area Rug",
+            "category": "rug",
+            "roomId": "floor-0-room-6",
+            "floorId": "floor-0",
+            "position": {
+              "x": 12.5,
+              "z": 3.95
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 2.6,
+              "depth": 1.8,
+              "height": 0.025
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#8d8478",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-7-asset-bed-queen-0",
+            "assetId": "asset-bed-queen",
+            "name": "Teak Queen Bed",
+            "category": "bed",
+            "roomId": "floor-0-room-7",
+            "floorId": "floor-0",
+            "position": {
+              "x": 10.44,
+              "z": 1.28
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 1.65,
+              "depth": 2.05,
+              "height": 1.05
+            },
+            "primaryMaterialId": "mat-wood-teak",
+            "accentColor": "#c9c2b8",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-7-asset-rug-large-1",
+            "assetId": "asset-rug-large",
+            "name": "Handwoven Wool Area Rug",
+            "category": "rug",
+            "roomId": "floor-0-room-7",
+            "floorId": "floor-0",
+            "position": {
+              "x": 10.5,
+              "z": 1.45
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 2.6,
+              "depth": 1.8,
+              "height": 0.025
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#8d8478",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-8-asset-toilet-0",
+            "assetId": "asset-toilet",
+            "name": "Wall-Hung WC & Cistern",
+            "category": "toilet",
+            "roomId": "floor-0-room-8",
+            "floorId": "floor-0",
+            "position": {
+              "x": 12.42,
+              "z": 0.52
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 0.44,
+              "depth": 0.66,
+              "height": 0.82
+            },
+            "primaryMaterialId": "mat-paint-warm-white",
+            "accentColor": "#b8ced6",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-9-asset-bed-king-0",
+            "assetId": "asset-bed-king",
+            "name": "Upholstered King Bed",
+            "category": "bed",
+            "roomId": "floor-0-room-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 15.68,
+              "z": 1.28
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 1.95,
+              "depth": 2.15,
+              "height": 1.1
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#d9d3c9",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-9-asset-nightstand-1",
+            "assetId": "asset-nightstand",
+            "name": "Floating Side Table",
+            "category": "nightstand",
+            "roomId": "floor-0-room-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 16.995,
+              "z": 0.42
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 0.5,
+              "depth": 0.42,
+              "height": 0.48
+            },
+            "primaryMaterialId": "mat-wood-teak",
+            "accentColor": "#c39c58",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-9-asset-wardrobe-sliding-2",
+            "assetId": "asset-wardrobe-sliding",
+            "name": "Full-Height Wardrobe",
+            "category": "wardrobe",
+            "roomId": "floor-0-room-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 17.02,
+              "z": 3.85
+            },
+            "rotation": 1.5708,
+            "dimensions": {
+              "width": 1.8,
+              "depth": 0.6,
+              "height": 2.2
+            },
+            "primaryMaterialId": "mat-wood-walnut",
+            "accentColor": "#2c2926",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-9-asset-rug-large-3",
+            "assetId": "asset-rug-large",
+            "name": "Handwoven Wool Area Rug",
+            "category": "rug",
+            "roomId": "floor-0-room-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 15.75,
+              "z": 2.7
+            },
+            "rotation": 0,
+            "dimensions": {
+              "width": 2.6,
+              "depth": 1.8,
+              "height": 0.025
+            },
+            "primaryMaterialId": "mat-fabric-boucle",
+            "accentColor": "#8d8478",
+            "source": "inferred"
+          },
+          {
+            "id": "furn-floor-0-room-9-asset-desk-4",
+            "assetId": "asset-desk",
+            "name": "Minimalist Study Desk",
+            "category": "study_desk",
+            "roomId": "floor-0-room-9",
+            "floorId": "floor-0",
+            "position": {
+              "x": 14.85,
+              "z": 4.45
+            },
+            "rotation": 3.1416,
+            "dimensions": {
+              "width": 1.2,
+              "depth": 0.58,
+              "height": 0.76
+            },
+            "primaryMaterialId": "mat-wood-oak",
+            "accentColor": "#2c2926",
+            "source": "inferred"
+          }
+        ],
+        "source": "inferred"
+      }
+    ],
+    "exterior": {
+      "style": "contemporary_indian",
+      "facadeMaterialId": "mat-paint-warm-white",
+      "accentCladdingMaterialId": "mat-wood-teak",
+      "plinthMaterialId": "mat-stone-slate",
+      "roofStyle": "cantilever_overhang",
+      "windowStyle": "aluminum_slim",
+      "railingStyle": "frameless_glass",
+      "showLandscaping": true,
+      "treeDensity": "moderate",
+      "showBoundaryWall": true,
+      "showDriveway": true,
+      "showOutdoorLighting": true,
+      "showLouvers": true
+    },
+    "lighting": {
+      "mood": "golden_hour",
+      "sunAzimuth": 138,
+      "sunElevation": 34,
+      "sunIntensity": 2.6,
+      "ambientIntensity": 0.65,
+      "exposure": 1.08,
+      "interiorWarmth": 0.85,
+      "enableShadows": true
+    },
+    "calibration": {
+      "isCalibrated": false,
+      "warningMessage": "Scale is arbitrary, relative pixel-to-meter estimation applied."
+    },
+    "renderQuality": "high",
+    "revision": 1,
+    "revisionId": "rev-1-54f2d3",
+    "revisionUpdatedAt": "2026-12-29T13:06:47.812Z",
+    "revisionNote": "Reconstructed from plan_b_villa.jpg (plan-88c717d6) via gemini-3.5-flash-lite",
+    "cameras": [
+      {
+        "id": "cam-hero",
+        "name": "Exterior Hero",
+        "purpose": "exterior_arch",
+        "position": {
+          "x": 28.88,
+          "y": 9.89,
+          "z": 28.9
+        },
+        "target": {
+          "x": 8.75,
+          "y": 1.27,
+          "z": 3
+        },
+        "fov": 40,
+        "focalLengthMm": 33,
+        "isDefault": true
+      },
+      {
+        "id": "cam-rear",
+        "name": "Rear Elevation",
+        "purpose": "exterior_arch",
+        "position": {
+          "x": -10.5,
+          "y": 9.37,
+          "z": -21.85
+        },
+        "target": {
+          "x": 8.75,
+          "y": 1.27,
+          "z": 3
+        },
+        "fov": 40,
+        "focalLengthMm": 33
+      },
+      {
+        "id": "cam-side",
+        "name": "Side Profile",
+        "purpose": "presentation",
+        "position": {
+          "x": 39.38,
+          "y": 7.62,
+          "z": 3
+        },
+        "target": {
+          "x": 8.75,
+          "y": 1.27,
+          "z": 3
+        },
+        "fov": 38,
+        "focalLengthMm": 34.9
+      },
+      {
+        "id": "cam-aerial",
+        "name": "Aerial Site View",
+        "purpose": "aerial",
+        "position": {
+          "x": 9.95,
+          "y": 34.13,
+          "z": 10.88
+        },
+        "target": {
+          "x": 8.75,
+          "y": 0.8,
+          "z": 3
+        },
+        "fov": 38,
+        "focalLengthMm": 34.9
+      },
+      {
+        "id": "cam-room-floor-0-room-2",
+        "name": "Living Hall Interior",
+        "purpose": "interior_luxury",
+        "position": {
+          "x": 5.87,
+          "y": 1.6,
+          "z": 4.2
+        },
+        "target": {
+          "x": 4.26,
+          "y": 1.15,
+          "z": 1.9
+        },
+        "fov": 54,
+        "focalLengthMm": 23.6,
+        "floorId": "floor-0",
+        "roomId": "floor-0-room-2"
+      }
+    ]
+  },
+  "thumbnailUrl": "/api/uploads/proj-90dce90f-8a337a5b.jpg",
+  "lastAiAnalyzedAt": "2026-12-29T13:06:47.811Z",
+  "revisions": [
+    {
+      "revision": 1,
+      "revisionId": "rev-1-54f2d3",
+      "createdAt": "2026-12-29T13:06:47.812Z",
+      "note": "Reconstructed from plan_b_villa.jpg (plan-88c717d6) via gemini-3.5-flash-lite",
+      "checksum": "54f2d3c3",
+      "floorCount": 1,
+      "roomCount": 10,
+      "wallCount": 34,
+      "furnitureCount": 18,
+      "validationErrors": 9,
+      "validationWarnings": 0
+    },
+    {
+      "revision": 1,
+      "revisionId": "rev-1-81cc7c",
+      "createdAt": "2026-12-29T13:06:47.773Z",
+      "note": "Reconstructed from plan_b_villa.jpg (plan-88c717d6) via gemini-3.5-flash-lite",
+      "checksum": "81cc7cf1",
+      "floorCount": 1,
+      "roomCount": 10,
+      "wallCount": 34,
+      "furnitureCount": 18,
+      "validationErrors": 9,
+      "validationWarnings": 0
+    },
+    {
+      "revision": 1,
+      "revisionId": "rev-1-ccd1de",
+      "createdAt": "2026-12-29T13:05:10.422Z",
+      "note": "Reconstructed from plan_b_villa.jpg (plan-88c717d6) via gemini-3.5-flash-lite",
+      "checksum": "ccd1dedf",
+      "floorCount": 1,
+      "roomCount": 9,
+      "wallCount": 33,
+      "furnitureCount": 21,
+      "validationErrors": 10,
+      "validationWarnings": 0
+    },
+    {
+      "revision": 1,
+      "revisionId": "rev-1-e97920",
+      "createdAt": "2026-12-29T13:04:56.235Z",
+      "note": "Reconstructed from plan_b_villa.jpg (plan-88c717d6) via gemini-3.5-flash-lite",
+      "checksum": "e97920db",
+      "floorCount": 1,
+      "roomCount": 10,
+      "wallCount": 36,
+      "furnitureCount": 21,
+      "validationErrors": 9,
+      "validationWarnings": 0
+    },
+    {
+      "revision": 1,
+      "revisionId": "rev-1-ed3a25",
+      "createdAt": "2026-12-27T15:41:29.907Z",
+      "note": "Reconstructed from uploaded plan plan_b_villa.jpg (plan-88c717d6)",
+      "checksum": "ed3a25b4",
+      "floorCount": 1,
+      "roomCount": 12,
+      "wallCount": 44,
+      "furnitureCount": 29,
+      "validationErrors": 17,
+      "validationWarnings": 0
+    }
+  ]
+}

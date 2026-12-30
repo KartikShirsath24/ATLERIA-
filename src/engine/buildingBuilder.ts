@@ -11,6 +11,7 @@ import {
   Wall,
 } from '../types/architecture';
 import {
+  clampOpeningOffset,
   computeRoomBounds,
   computeWallSegments,
   isPointInPolygon,
@@ -81,8 +82,10 @@ function makeWorldBox(w: number, h: number, d: number, metersPerTile = 2.2): THR
  * Computes world-space axis-aligned bounding box of a staircase (accounting for rotation).
  */
 export function getStairWorldBounds(st: Staircase): { minX: number; maxX: number; minZ: number; maxZ: number } {
-  const cos = Math.cos(-st.rotation);
-  const sin = Math.sin(-st.rotation);
+  // Matches Three.js Object3D.rotation.y = st.rotation:
+  // worldX = x + lx * cos(theta) + lz * sin(theta), worldZ = z - lx * sin(theta) + lz * cos(theta)
+  const cos = Math.cos(st.rotation);
+  const sin = Math.sin(st.rotation);
   const corners = [
     { lx: 0, lz: 0 },
     { lx: st.width, lz: 0 },
@@ -142,7 +145,7 @@ export function resolveExteriorNormalSign(
   const nx = -Math.sin(ang);
   const nz = Math.cos(ang);
   const len = wallLength(wall);
-  const clamped = Math.max(op.width * 0.5 + 0.05, Math.min(len - op.width * 0.5 - 0.05, op.offsetAlongWall));
+  const clamped = clampOpeningOffset(len, op.width, op.offsetAlongWall);
   const midX = wall.start.x + Math.cos(ang) * clamped;
   const midZ = wall.start.z + Math.sin(ang) * clamped;
   const probePlus = { x: midX + nx * 0.55, z: midZ + nz * 0.55 };
@@ -186,14 +189,33 @@ export function computeWallEndpointExtensions(
   const ux = Math.cos(ang);
   const uz = Math.sin(ang);
 
+  const myHoriz = Math.abs(ux) >= Math.abs(uz);
   const probeEnd = (pt: Point2D): number => {
     let best = 0;
     for (const other of allWalls) {
       if (other.id === wall.id) continue;
       if (pointToSegmentDistance(pt, other.start, other.end) > 0.14) continue;
       const oAng = wallAngle(other);
-      const parallel = Math.abs(ux * Math.cos(oAng) + uz * Math.sin(oAng));
+      const oUx = Math.cos(oAng);
+      const oUz = Math.sin(oAng);
+      const parallel = Math.abs(ux * oUx + uz * oUz);
       if (parallel > 0.85) continue;
+      // Only extend the owning wall at an L-corner to eliminate double-drawn coplanar corner Z-fighting:
+      // prefer more horizontal wall, then longer wall, then lexicographically smaller ID.
+      const otherHoriz = Math.abs(oUx) >= Math.abs(oUz);
+      const otherMeetsEndpoint =
+        Math.hypot(pt.x - other.start.x, pt.z - other.start.z) <= 0.14 ||
+        Math.hypot(pt.x - other.end.x, pt.z - other.end.z) <= 0.14;
+      if (otherMeetsEndpoint) {
+        const otherLen = wallLength(other);
+        const wallOwnsCorner =
+          myHoriz !== otherHoriz
+            ? myHoriz
+            : Math.abs(len - otherLen) > 0.05
+              ? len > otherLen
+              : wall.id < other.id;
+        if (!wallOwnsCorner) continue;
+      }
       best = Math.max(best, Math.min(0.18, other.thickness * 0.5));
     }
     return best;
@@ -449,7 +471,10 @@ function buildOpeningAssembly(
     const handleIn = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.06), brassMat);
     handleIn.position.set(handleX, 1.0, -0.055);
     hingeGroup.add(leaf, panel, panelLow, handleOut, handleIn);
-    hingeGroup.rotation.y = (hingeLeft ? -1 : 1) * (swingOut ? -0.28 : 0.26);
+    // Right-hand rule around +Y: R_y(theta) * (x, 0, 0) = (x*cos, 0, -x*sin)
+    // Align swing direction with the wall's actual outward normal (extSign)
+    const extSign = resolveExteriorNormalSign(wall, op, floorRooms);
+    hingeGroup.rotation.y = (hingeLeft ? 1 : -1) * extSign * (swingOut ? -0.28 : 0.26);
     g.add(hingeGroup);
 
     const isMainEntry =
@@ -474,7 +499,7 @@ function buildOpeningAssembly(
   }
 
   const len = wallLength(wall);
-  const clampedOffset = Math.max(op.width * 0.5 + 0.05, Math.min(len - op.width * 0.5 - 0.05, op.offsetAlongWall));
+  const clampedOffset = clampOpeningOffset(len, op.width, op.offsetAlongWall);
   const ang = wallAngle(wall);
   const ux = Math.cos(ang);
   const uz = Math.sin(ang);
@@ -587,57 +612,66 @@ function buildStaircaseAssembly(
     g.add(rail2);
   } else {
     // dog_leg or u_shaped (u_shaped uses wider open central well)
-    const halfSteps = Math.floor(st.stepsCount / 2);
+    const halfSteps = Math.max(1, Math.floor(st.stepsCount / 2));
+    const remSteps = Math.max(1, st.stepsCount - halfSteps);
     const flightW = st.style === 'u_shaped' ? st.width * 0.36 : st.width * 0.44;
-    const tread = Math.max(0.2, Math.min(st.treadDepth, (st.length - 0.85) / Math.max(1, halfSteps)));
+    const landingD = Math.min(0.9, Math.max(0.72, st.length * 0.3));
+    const availRun = Math.max(0.4, st.length - landingD);
+    const maxFlightSteps = Math.max(halfSteps, remSteps);
+    const tread = Math.max(0.18, Math.min(st.treadDepth, availRun / maxFlightSteps));
+    const span1 = halfSteps * tread;
+    const span2 = remSteps * tread;
+    // Anchor both flights directly against the front edge of the landing (st.length - landingD)
+    const flight1StartZ = Math.max(0, availRun - span1);
+    const landingFrontZ = st.length - landingD;
 
     for (let i = 0; i < halfSteps; i++) {
       const h = (i + 1) * riser;
-      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
-      step.position.set(flightW * 0.5, h - riser * 0.5, 0.25 + i * tread);
+      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.02, tileM), stepMat);
+      step.position.set(flightW * 0.5, h - riser * 0.5, flight1StartZ + tread * 0.5 + i * tread);
       step.castShadow = true;
       step.receiveShadow = true;
       g.add(step);
     }
 
     const midY = halfSteps * riser;
-    const landing = new THREE.Mesh(makeWorldBox(st.width, 0.16, 0.88, tileM), stepMat);
-    landing.position.set(st.width * 0.5, midY - 0.08, st.length - 0.44);
+    const landing = new THREE.Mesh(makeWorldBox(st.width, 0.16, landingD, tileM), stepMat);
+    landing.position.set(st.width * 0.5, midY - 0.08, landingFrontZ + landingD * 0.5);
     landing.castShadow = true;
     landing.receiveShadow = true;
     g.add(landing);
 
-    const remSteps = st.stepsCount - halfSteps;
     for (let i = 0; i < remSteps; i++) {
       const h = midY + (i + 1) * riser;
-      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.025, tileM), stepMat);
-      step.position.set(st.width - flightW * 0.5, h - riser * 0.5, st.length - 0.9 - i * tread);
+      const step = new THREE.Mesh(makeWorldBox(flightW, riser, tread + 0.02, tileM), stepMat);
+      step.position.set(st.width - flightW * 0.5, h - riser * 0.5, landingFrontZ - tread * 0.5 - i * tread);
       step.castShadow = true;
       step.receiveShadow = true;
       g.add(step);
     }
 
-    const spanLen = Math.max(0.2, halfSteps * tread);
-    const pitch = Math.atan2(midY, spanLen);
+    const rise2 = Math.max(0.1, totalRise - midY);
+    const pitch1 = Math.atan2(midY, Math.max(0.2, span1));
+    const pitch2 = Math.atan2(rise2, Math.max(0.2, span2));
 
-    const handrail1 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(spanLen, midY), 1.5), railMat);
-    handrail1.position.set(flightW + 0.04, midY * 0.5 + railHeight, 0.25 + spanLen * 0.5);
-    handrail1.rotation.x = -pitch;
+    const handrail1 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(span1, midY), 1.5), railMat);
+    handrail1.position.set(flightW + 0.04, midY * 0.5 + railHeight, flight1StartZ + span1 * 0.5);
+    handrail1.rotation.x = -pitch1;
     g.add(handrail1);
 
-    const balustrade1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, spanLen), glassMat);
-    balustrade1.position.set(flightW + 0.04, midY * 0.5 + railHeight * 0.42, 0.25 + spanLen * 0.5);
-    balustrade1.rotation.x = -pitch;
+    const balustrade1 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, Math.max(0.2, span1)), glassMat);
+    balustrade1.position.set(flightW + 0.04, midY * 0.5 + railHeight * 0.42, flight1StartZ + span1 * 0.5);
+    balustrade1.rotation.x = -pitch1;
     g.add(balustrade1);
 
-    const handrail2 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(spanLen, midY), 1.5), railMat);
-    handrail2.position.set(st.width - flightW - 0.04, midY * 1.5 + railHeight, st.length - 0.9 - spanLen * 0.5);
-    handrail2.rotation.x = pitch;
+    const handrail2 = new THREE.Mesh(makeWorldBox(0.055, 0.055, Math.hypot(span2, rise2), 1.5), railMat);
+    handrail2.position.set(st.width - flightW - 0.04, midY + rise2 * 0.5 + railHeight, landingFrontZ - span2 * 0.5);
+    handrail2.rotation.x = pitch2;
     g.add(handrail2);
 
-    const balustrade2 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, spanLen), glassMat);
-    balustrade2.position.set(st.width - flightW - 0.04, midY * 1.5 + railHeight * 0.42, st.length - 0.9 - spanLen * 0.5);
-    balustrade2.rotation.x = pitch;
+    const balustrade2 = new THREE.Mesh(new THREE.BoxGeometry(0.024, railHeight * 0.8, Math.max(0.2, span2)), glassMat);
+    balustrade2.position.set(st.width - flightW - 0.04, midY + rise2 * 0.5 + railHeight * 0.42, landingFrontZ - span2 * 0.5);
+    balustrade2.rotation.x = pitch2;
     g.add(balustrade2);
   }
 
@@ -857,7 +891,7 @@ export function buildCanonicalBuildingScene(
     if (chosen) {
       const ang = wallAngle(chosen.wall);
       const len = wallLength(chosen.wall);
-      const off = Math.max(chosen.op.width * 0.5 + 0.05, Math.min(len - chosen.op.width * 0.5 - 0.05, chosen.op.offsetAlongWall));
+      const off = clampOpeningOffset(len, chosen.op.width, chosen.op.offsetAlongWall);
       entryX = chosen.wall.start.x + Math.cos(ang) * off;
       entryZ = chosen.wall.start.z + Math.sin(ang) * off;
       const sign = resolveExteriorNormalSign(chosen.wall, chosen.op, groundFloor.rooms);
@@ -1259,7 +1293,14 @@ export function buildCanonicalBuildingScene(
             ? accentCladSpec
             : findMaterial('mat-paint-warm-white', customMaterials);
         const ceilMat = getThreeMaterial(ceilSpec, options.maxAnisotropy, options.isSoftwareGl);
-        const ceilGeo = buildPolygonSlabGeometry(room.boundary, 0.04, getMaterialTileMeters(ceilSpec));
+        const ceilHoles: Point2D[][] = [];
+        if (lowerFloorHasStair) {
+          for (const lst of lowerFloorStairs) {
+            const hole = clipStairHoleToPolygon(lst, room.boundary);
+            if (hole) ceilHoles.push(hole);
+          }
+        }
+        const ceilGeo = buildPolygonSlabGeometry(room.boundary, 0.04, getMaterialTileMeters(ceilSpec), ceilHoles);
         const ceil = new THREE.Mesh(ceilGeo, ceilMat);
         ceil.name = `Ceiling_${room.name.replace(/[^a-zA-Z0-9]+/g, '_')}_${room.id}`;
         ceil.position.y = floor.height;
@@ -1343,7 +1384,7 @@ export function buildCanonicalBuildingScene(
       if (parentWall.isExternal && (op.type === 'door' || op.type === 'gate')) {
         const ang = wallAngle(parentWall);
         const wLen = wallLength(parentWall);
-        const clampedOff = Math.max(op.width * 0.5 + 0.05, Math.min(wLen - op.width * 0.5 - 0.05, op.offsetAlongWall));
+        const clampedOff = clampOpeningOffset(wLen, op.width, op.offsetAlongWall);
         const sign = resolveExteriorNormalSign(parentWall, op, floor.rooms);
         const outPt = {
           x: parentWall.start.x + Math.cos(ang) * clampedOff - Math.sin(ang) * sign * 0.55,

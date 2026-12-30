@@ -151,15 +151,16 @@ function isRetryableGeminiError(err: unknown): boolean {
 
 const COMPACT_ANALYSIS_SYSTEM_INSTRUCTION = `You are ALTERIA 2.0's architectural floor-plan reconstruction engine. Convert ONLY the attached uploaded 2D drawing into accurate, non-overlapping rooms (X right, Z down, origin near 0,0) packed edge-to-edge along shared walls.
 Rules:
-1. Never reuse templates or invent rooms not visible in THIS drawing. Match exact floor count, use 0-based floor level (Ground Floor = 0, First Floor = 1, etc.), and align all floors to the same footprint origin.
-2. Give EVERY room a unique name on its floor (e.g., "Bathroom 1", "Bathroom 2", "Bedroom 1", "Bedroom 2"). Never emit duplicate room names on the same floor.
-3. Preserve original room proportions and footprint. For L-shaped or irregular rooms, include ordered polygon vertices in "boundary". Never arbitrarily shrink rooms into narrow strips.
-4. MANDATORY DOORS & OPENINGS: Detect every visible entrance door, internal door, sliding door, archway, and window. For EVERY opening, ALWAYS populate: connectsToRoom ("exterior" for exterior doors/windows/main entry, or the exact unique adjacent room name for internal doors), side (north/south/east/west), offsetRatio (0..1 along that wall), width (0.75-1.2m typical doors), isEntrance (true for main exterior entry, false otherwise), and swingDirection.
-5. If a door is unclear or ambiguous, still emit it with confidence < 0.55, source:"unknown", reviewRequired:true, and reviewReason instead of silently omitting it.
-6. Detect ALL legible rooms (living, dining, bedrooms, kitchen, bathrooms, toilets, corridors, porches, balconies, utility, staircase). Unclear/unlabeled spaces -> name:"Unclassified Room", type:"unclassified", source:"unknown", confidence<0.5.
-7. Set dimensionsEstimated:false ONLY when written dimension labels on the plan clearly determine that room's width/depth; otherwise set dimensionsEstimated:true and explain in scaleWarning.
-8. Include staircasePosition ONLY when visibly drawn; align x,z,width,length across floors and include style ("dog_leg" | "straight" | "l_shaped" | "u_shaped") and rotationDeg (0/90/180/270).
-9. Keep notes concise (max 4 short items).`;
+1. Never reuse templates or invent rooms not visible in THIS drawing. Distinguish structural walls from furniture outlines (beds, sofas, tables, desks, counters, toilets, sinks), fixtures, hatching, and text/dimension annotations. Do not confuse closets or storage niches with windows.
+2. Preserve original room proportions, image aspect ratio, stepped/projecting bays (dining bays, porches, verandahs), and central corridors/hallways — never flatten rooms into uniform equal-depth strips. For L-shaped, concave, or irregular rooms, include ordered polygon vertices in "boundary".
+3. Match exact floor count, use 0-based floor level (Ground Floor = 0, First Floor = 1, etc.), align all floors to the same footprint origin and compass orientation, and preserve genuine upper-floor setbacks, balconies, and projections instead of forcing identical footprints across floors.
+4. Give EVERY room a unique name on its floor (e.g., "Bathroom 1", "Bathroom 2", "Bedroom 1", "Bedroom 2"). Never emit duplicate room names on the same floor.
+5. MANDATORY DOORS, ARCHWAYS & OPENINGS: Detect every visible entrance door, internal door, sliding door, open archway/passage (even with no door leaf), and window. For EVERY opening, ALWAYS populate: connectsToRoom ("exterior" for exterior doors/windows/main entry, or the exact unique adjacent room name for internal doors/archways), side (north/south/east/west), offsetRatio (0..1 along that wall), width (0.75-1.2m typical doors), isEntrance (true for main exterior entry, false otherwise), and swingDirection.
+6. If a door or boundary is unclear or ambiguous, still emit it with confidence < 0.55, source:"unknown", reviewRequired:true, and reviewReason instead of silently omitting it.
+7. Detect ALL legible rooms (living, dining, bedrooms, kitchen, bathrooms, toilets, corridors, porches, balconies, utility, staircase, study). Unclear/unlabeled spaces -> name:"Unclassified Room", type:"unclassified", source:"unknown", confidence<0.5.
+8. Set dimensionsEstimated:false ONLY when written dimension labels on the plan clearly determine that room's width/depth; otherwise set dimensionsEstimated:true and explain in scaleWarning. Never invent written measurements.
+9. Include staircasePosition ONLY when visibly drawn; align x,z,width,length across paired floors and include style ("dog_leg" | "straight" | "l_shaped" | "u_shaped") and rotationDeg (0/90/180/270).
+10. Keep notes concise (max 4 short items).`;
 
 function ensureStorage(): void {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
