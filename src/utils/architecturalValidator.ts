@@ -342,9 +342,6 @@ export function enrichBuildingRelationships(building: CanonicalBuilding): Canoni
       openingIds: wallOpeningsMap.get(w.id) ?? [],
     }));
 
-    const roomWallMap = new Map<string, string[]>();
-    const roomOpeningMap = new Map<string, string[]>();
-
     const updatedRooms = floor.rooms.map((room) => {
       const bounds = computeRoomBounds(room.boundary);
       const area = Number(computePolygonArea(room.boundary).toFixed(2));
@@ -360,9 +357,6 @@ export function enrichBuildingRelationships(building: CanonicalBuilding): Canoni
         }
       }
 
-      roomWallMap.set(room.id, matchedWalls);
-      roomOpeningMap.set(room.id, Array.from(matchedOpenings));
-
       return {
         ...room,
         area: area > 0 ? area : room.area,
@@ -375,53 +369,41 @@ export function enrichBuildingRelationships(building: CanonicalBuilding): Canoni
       };
     });
 
-    // Derive connectedRooms whenever two rooms share a wall with a door/archway/sliding_door or open edge
-    const roomsWithConnections = updatedRooms.map((room) => {
-      const connected = new Set<string>();
-      const myWalls = new Set(roomWallMap.get(room.id) ?? []);
-      const myOpenings = new Set(roomOpeningMap.get(room.id) ?? []);
-
-      for (const other of updatedRooms) {
-        if (other.id === room.id) continue;
-        const otherWalls = roomWallMap.get(other.id) ?? [];
-        const sharesWall = otherWalls.some((wid) => myWalls.has(wid));
-        if (sharesWall) {
-          const otherOps = roomOpeningMap.get(other.id) ?? [];
-          const hasPassage = otherOps.some((oid) => {
-            if (!myOpenings.has(oid)) return false;
-            const op = floor.openings.find((o) => o.id === oid);
-            return op && (op.type === 'door' || op.type === 'sliding_door' || op.type === 'archway' || op.type === 'gate');
-          });
-          if (hasPassage) {
-            connected.add(other.id);
-          }
-        }
-        // Check directly abutting edges (open-plan boundary or partial wing wall leaving >= 0.75m open gap)
-        if (!connected.has(other.id)) {
-          const { maxGap } = computeOpenEdgeGap(room, other, updatedWalls);
-          if (maxGap >= 0.75) {
-            connected.add(other.id);
-          }
-        }
-      }
-
-      // Also honor explicit connectsRooms declared on any passage opening
-      for (const op of floor.openings) {
-        if (op.type !== 'door' && op.type !== 'sliding_door' && op.type !== 'archway' && op.type !== 'gate') continue;
-        if (op.connectsRooms && op.connectsRooms.includes(room.id)) {
-          for (const targetId of op.connectsRooms) {
-            if (targetId !== room.id && targetId !== 'exterior' && updatedRooms.some((r) => r.id === targetId)) {
-              connected.add(targetId);
-            }
-          }
-        }
-      }
-
-      return {
-        ...room,
-        connectedRooms: Array.from(connected),
-      };
+    // Reuse classifySharedRoomBoundaries() so door_passage, archway_passage, and open_boundary
+    // drive room connectivity without duplicating shared-wall/gap logic or inventing doors.
+    const sharedBoundaries = classifySharedRoomBoundaries({
+      ...floor,
+      rooms: updatedRooms,
+      walls: updatedWalls,
     });
+    const connectedMap = new Map<string, Set<string>>();
+    for (const room of updatedRooms) {
+      connectedMap.set(room.id, new Set<string>());
+    }
+    for (const boundary of sharedBoundaries) {
+      if (boundary.kind === 'solid_wall') continue;
+      connectedMap.get(boundary.roomAId)?.add(boundary.roomBId);
+      connectedMap.get(boundary.roomBId)?.add(boundary.roomAId);
+    }
+
+    // Also honor explicit connectsRooms declared on any passage opening
+    const roomIdSet = new Set(updatedRooms.map((r) => r.id));
+    for (const op of floor.openings) {
+      if (!PASSAGE_TYPES.has(op.type) || !op.connectsRooms) continue;
+      const validTargets = op.connectsRooms.filter((targetId) => targetId !== 'exterior' && roomIdSet.has(targetId));
+      for (const sourceId of validTargets) {
+        for (const targetId of validTargets) {
+          if (sourceId !== targetId) {
+            connectedMap.get(sourceId)?.add(targetId);
+          }
+        }
+      }
+    }
+
+    const roomsWithConnections = updatedRooms.map((room) => ({
+      ...room,
+      connectedRooms: Array.from(connectedMap.get(room.id) ?? []),
+    }));
 
     return {
       ...floor,

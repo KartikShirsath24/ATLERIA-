@@ -2063,4 +2063,84 @@ test('Phase A: validator flags DOOR_BLOCKED_BY_WALL with blocking wall ID and el
   assert.equal(aspect.measurements?.aspectRatio, 3.5);
 });
 
+test('Phase A: buildAtomicWallsFromRooms does not classify interior walls inside overlapping room polygons as external', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'Overlapping Rooms Wall Classification Test',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            // Room A covers [0, 6] x [0, 6]
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 6, confidence: 0.9, source: 'detected' },
+            // Room B covers [2, 8] x [1, 5], overlapping Room A on [2, 6] x [1, 5]
+            { name: 'Bedroom', type: 'bedroom', x: 2, z: 1, width: 6, depth: 4, confidence: 0.9, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-phase-a-overlap-wall-ext',
+  );
+
+  const walls = bldg.floors[0].walls;
+  const findSegment = (x0: number, z0: number, x1: number, z1: number) =>
+    walls.find((w) => {
+      const matchDirect =
+        Math.abs(w.start.x - x0) < 0.05 &&
+        Math.abs(w.start.z - z0) < 0.05 &&
+        Math.abs(w.end.x - x1) < 0.05 &&
+        Math.abs(w.end.z - z1) < 0.05;
+      const matchRev =
+        Math.abs(w.start.x - x1) < 0.05 &&
+        Math.abs(w.start.z - z1) < 0.05 &&
+        Math.abs(w.end.x - x0) < 0.05 &&
+        Math.abs(w.end.z - z0) < 0.05;
+      return matchDirect || matchRev;
+    });
+
+  // Room A's east wall (x=6, z=0..6) has midpoint (6,3) inside Room B and only adj.length === 1,
+  // yet both sides lie inside room polygons -> must be internal (isExternal === false).
+  const livingEastInsideBedroom = findSegment(6, 0, 6, 6);
+  assert.ok(livingEastInsideBedroom, 'Expected atomic wall segment at x=6, z=0..6');
+  assert.equal(livingEastInsideBedroom.isExternal, false);
+
+  // Room B's west (x=2, z=1..5), north (z=1, x=2..8), and south (z=5, x=2..8) segments
+  // have midpoints straddling Room A's interior -> must all be internal.
+  const bedroomWestInsideLiving = findSegment(2, 1, 2, 5);
+  assert.ok(bedroomWestInsideLiving, 'Expected atomic wall segment at x=2, z=1..5');
+  assert.equal(bedroomWestInsideLiving.isExternal, false);
+
+  const bedroomNorthInsideLiving = findSegment(2, 1, 8, 1);
+  assert.ok(bedroomNorthInsideLiving, 'Expected atomic wall segment at z=1, x=2..8');
+  assert.equal(bedroomNorthInsideLiving.isExternal, false);
+
+  const bedroomSouthInsideLiving = findSegment(2, 5, 8, 5);
+  assert.ok(bedroomSouthInsideLiving, 'Expected atomic wall segment at z=5, x=2..8');
+  assert.equal(bedroomSouthInsideLiving.isExternal, false);
+
+  // Genuine outer perimeter segments remain external.
+  const livingNorthOuter = findSegment(0, 0, 6, 0);
+  assert.ok(livingNorthOuter, 'Expected outer wall segment at z=0, x=0..6');
+  assert.equal(livingNorthOuter.isExternal, true);
+
+  const livingSouthOuter = findSegment(0, 6, 6, 6);
+  assert.ok(livingSouthOuter, 'Expected outer wall segment at z=6, x=0..6');
+  assert.equal(livingSouthOuter.isExternal, true);
+
+  const livingWestOuter = findSegment(0, 0, 0, 6);
+  assert.ok(livingWestOuter, 'Expected outer wall segment at x=0, z=0..6');
+  assert.equal(livingWestOuter.isExternal, true);
+
+  const bedroomEastOuter = findSegment(8, 1, 8, 5);
+  assert.ok(bedroomEastOuter, 'Expected outer wall segment at x=8, z=1..5');
+  assert.equal(bedroomEastOuter.isExternal, true);
+});
+
+
 
