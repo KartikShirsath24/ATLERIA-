@@ -597,27 +597,50 @@ export function convertAiAnalysisToBuilding(
       });
     }
 
-    // Derive corner RCC columns from room intersections
-    const colMap = new Map<string, { x: number; z: number }>();
+    // Derive inferred structural columns only at true exterior corners or >=3-room junctions,
+    // sized flush within adjacent walls so they do not protrude beyond thin interior partitions.
+    const cornerMeta = new Map<string, { p: { x: number; z: number }; roomCount: number; onExternal: boolean; maxWallT: number }>();
+    const snapKey = (p: { x: number; z: number }) => `${Math.round(p.x * 10) / 10},${Math.round(p.z * 10) / 10}`;
     rooms.forEach((r) => {
+      const seenInRoom = new Set<string>();
       r.boundary.forEach((p) => {
-        const key = `${Math.round(p.x * 4) / 4},${Math.round(p.z * 4) / 4}`;
-        if (!colMap.has(key)) colMap.set(key, p);
+        const key = snapKey(p);
+        if (seenInRoom.has(key)) return;
+        seenInRoom.add(key);
+        const existing = cornerMeta.get(key);
+        if (existing) {
+          existing.roomCount += 1;
+        } else {
+          cornerMeta.set(key, { p, roomCount: 1, onExternal: false, maxWallT: 0 });
+        }
       });
     });
-    const columns: Column[] = Array.from(colMap.values())
+    walls.forEach((w) => {
+      for (const endPt of [w.start, w.end]) {
+        const key = snapKey(endPt);
+        const meta = cornerMeta.get(key);
+        if (!meta) continue;
+        if (w.isExternal) meta.onExternal = true;
+        meta.maxWallT = Math.max(meta.maxWallT, w.thickness);
+      }
+    });
+    const columns: Column[] = Array.from(cornerMeta.values())
+      .filter((m) => m.onExternal || m.roomCount >= 3)
       .slice(0, 16)
-      .map((p, cIdx) => ({
-        id: `${floorId}-col-${cIdx}`,
-        floorId,
-        position: p,
-        width: 0.26,
-        depth: 0.26,
-        height: defaultFloorHeight,
-        materialId: 'mat-concrete-arch',
-        confidence: 0.68,
-        source: 'inferred',
-      }));
+      .map((m, cIdx) => {
+        const size = Math.max(0.12, Math.min(0.22, m.maxWallT || (m.onExternal ? 0.2 : 0.14)));
+        return {
+          id: `${floorId}-col-${cIdx}`,
+          floorId,
+          position: m.p,
+          width: Number(size.toFixed(2)),
+          depth: Number(size.toFixed(2)),
+          height: defaultFloorHeight,
+          materialId: m.onExternal ? 'mat-paint-warm-white' : 'mat-concrete-arch',
+          confidence: 0.68,
+          source: 'inferred',
+        };
+      });
 
     const floor: Floor = {
       id: floorId,

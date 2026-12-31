@@ -19,6 +19,8 @@ import {
   isRectInsidePolygon,
   obbInsidePolygon,
   obbOverlapSAT,
+  wallAngle,
+  wallLength,
 } from './geometryMath';
 
 interface Rect2D {
@@ -107,10 +109,136 @@ function buildStaircaseClearances(floor: Floor, pad = 0.35): Rect2D[] {
   return clearances;
 }
 
+export interface RoomWallInsets {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+}
+
+/**
+ * Default crisp clearance reveal (in meters) between furniture and interior wall plaster faces.
+ */
+export const PLASTER_CLEARANCE_GAP = 0.015;
+
+/**
+ * Builds physical OBB footprints for every wall on a floor using actual wall thickness
+ * plus `plasterGap` on both faces so furniture never penetrates interior or exterior plaster.
+ */
+export function buildWallSlabOBBs(floor: Floor, plasterGap = PLASTER_CLEARANCE_GAP): OBB2D[] {
+  const obbs: OBB2D[] = [];
+  for (const w of floor.walls) {
+    const len = wallLength(w);
+    if (len < 0.05) continue;
+    const thick = Math.max(0.08, w.thickness || (w.isExternal ? 0.22 : 0.12));
+    obbs.push({
+      center: { x: (w.start.x + w.end.x) * 0.5, z: (w.start.z + w.end.z) * 0.5 },
+      width: len,
+      depth: thick + plasterGap * 2,
+      rotation: wallAngle(w),
+    });
+  }
+  return obbs;
+}
+
+/**
+ * Computes the inward plaster-face inset (half wall thickness + plasterGap) along each axis-aligned
+ * side of a room from real floor walls. Open edges without a wall use a compact 0.03 m margin
+ * so usable floor area is never unnecessarily shrunk.
+ */
+export function computeRoomWallInsets(
+  room: Room,
+  floor: Floor,
+  plasterGap = PLASTER_CLEARANCE_GAP,
+): RoomWallInsets {
+  const b = computeRoomBounds(room.boundary);
+  const openFallback = 0.03;
+  let north = 0;
+  let south = 0;
+  let west = 0;
+  let east = 0;
+  const tol = 0.18;
+
+  for (const w of floor.walls) {
+    const dx = w.end.x - w.start.x;
+    const dz = w.end.z - w.start.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.2) continue;
+    const halfT = Math.max(0.04, (w.thickness || (w.isExternal ? 0.22 : 0.12)) * 0.5);
+    const inset = halfT + plasterGap;
+    const minWX = Math.min(w.start.x, w.end.x);
+    const maxWX = Math.max(w.start.x, w.end.x);
+    const minWZ = Math.min(w.start.z, w.end.z);
+    const maxWZ = Math.max(w.start.z, w.end.z);
+    const midX = (w.start.x + w.end.x) * 0.5;
+    const midZ = (w.start.z + w.end.z) * 0.5;
+
+    if (Math.abs(dz) <= 0.15) {
+      const ovX = Math.min(maxWX, b.maxX) - Math.max(minWX, b.minX);
+      if (ovX > 0.2) {
+        if (Math.abs(midZ - b.minZ) <= tol) north = Math.max(north, inset);
+        if (Math.abs(midZ - b.maxZ) <= tol) south = Math.max(south, inset);
+      }
+    } else if (Math.abs(dx) <= 0.15) {
+      const ovZ = Math.min(maxWZ, b.maxZ) - Math.max(minWZ, b.minZ);
+      if (ovZ > 0.2) {
+        if (Math.abs(midX - b.minX) <= tol) west = Math.max(west, inset);
+        if (Math.abs(midX - b.maxX) <= tol) east = Math.max(east, inset);
+      }
+    }
+  }
+
+  return {
+    north: north || openFallback,
+    south: south || openFallback,
+    east: east || openFallback,
+    west: west || openFallback,
+  };
+}
+
+function counterBackOverlapsFloorWindow(
+  pos: Point2D,
+  width: number,
+  depth: number,
+  rot: number,
+  floor: Floor,
+): boolean {
+  const backX = pos.x - Math.sin(rot) * (depth * 0.5);
+  const backZ = pos.z - Math.cos(rot) * (depth * 0.5);
+  const cDirX = Math.cos(rot);
+  const cDirZ = -Math.sin(rot);
+  const cHalf = width * 0.5;
+
+  for (const op of floor.openings) {
+    if (op.type !== 'window') continue;
+    const wall = floor.walls.find((w) => w.id === op.wallId);
+    if (!wall) continue;
+    const wx = wall.end.x - wall.start.x;
+    const wz = wall.end.z - wall.start.z;
+    const wLen = Math.hypot(wx, wz);
+    if (wLen < 1e-4) continue;
+    const wDirX = wx / wLen;
+    const wDirZ = wz / wLen;
+    if (Math.abs(cDirX * wDirX + cDirZ * wDirZ) < 0.85) continue;
+    const relX = backX - wall.start.x;
+    const relZ = backZ - wall.start.z;
+    const perp = Math.abs(relX * -wDirZ + relZ * wDirX);
+    if (perp > Math.max(0.32, wall.thickness * 0.5 + 0.24)) continue;
+    const tCenter = relX * wDirX + relZ * wDirZ;
+    const wMin = op.offsetAlongWall - op.width * 0.5;
+    const wMax = op.offsetAlongWall + op.width * 0.5;
+    if (Math.min(tCenter + cHalf, wMax) - Math.max(tCenter - cHalf, wMin) > 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface FloorClearanceCache {
   doorClearances: Rect2D[];
   windowClearances: Rect2D[];
   staircaseClearances: Rect2D[];
+  wallOBBs: OBB2D[];
 }
 
 function tryPlace(
@@ -130,36 +258,53 @@ function tryPlace(
     ignoreDoorClearance?: boolean;
     avoidWindows?: boolean;
     pad?: number;
+    wallOBBs?: OBB2D[];
+    hideOverheadCabinets?: boolean;
+    overrideDimensions?: Partial<FurnitureItem['dimensions']>;
   },
 ): boolean {
   const def = findFurnitureAsset(assetId);
   if (!def) return false;
+  const dims = options?.overrideDimensions
+    ? { ...def.dimensions, ...options.overrideDimensions }
+    : def.dimensions;
   const pad = options?.allowOverlap ? 0.02 : options?.pad ?? 0.05;
-  const rect = makeRect(position, def.dimensions.width, def.dimensions.depth, rotation, pad);
+  const rect = makeRect(position, dims.width, dims.depth, rotation, pad);
 
-  // Fast AABB reject first, then strict polygon containment (supports L-shaped/irregular rooms!)
-  const margin = options?.allowOverlap ? 0.02 : 0.06;
+  // Check wall clearance against the REAL unpadded footprint (rawRect),
+  // reserving `pad` strictly for furniture-to-furniture spacing (`occupied`).
+  const rawRect = makeRect(position, dims.width, dims.depth, rotation, 0);
+  const wallMargin = options?.allowOverlap ? 0.02 : 0.03;
   if (
-    rect.minX < roomRect.minX + margin ||
-    rect.maxX > roomRect.maxX - margin ||
-    rect.minZ < roomRect.minZ + margin ||
-    rect.maxZ > roomRect.maxZ - margin
+    rawRect.minX < roomRect.minX + wallMargin ||
+    rawRect.maxX > roomRect.maxX - wallMargin ||
+    rawRect.minZ < roomRect.minZ + wallMargin ||
+    rawRect.maxZ > roomRect.maxZ - wallMargin
   ) {
     return false;
   }
 
-  const rawRect = makeRect(position, def.dimensions.width, def.dimensions.depth, rotation, 0);
-  if (!isRectInsidePolygon(rawRect.minX, rawRect.maxX, rawRect.minZ, rawRect.maxZ, room.boundary, 0.03)) {
+  if (!isRectInsidePolygon(rawRect.minX, rawRect.maxX, rawRect.minZ, rawRect.maxZ, room.boundary, 0.02)) {
     return false;
   }
+  // Negate rotation to convert Three.js Y-up angle to geometryMath 2D CW OBB angle
   const itemOBB: OBB2D = {
     center: position,
-    width: def.dimensions.width,
-    depth: def.dimensions.depth,
-    rotation,
+    width: dims.width,
+    depth: dims.depth,
+    rotation: -rotation,
   };
   if (!options?.allowOverlap && !obbInsidePolygon(itemOBB, room.boundary, 0.02)) {
     return false;
+  }
+
+  // Exact interior plaster-face clearance against actual exterior & interior wall thicknesses
+  if (!options?.allowOverlap && options?.wallOBBs && options.wallOBBs.length > 0) {
+    for (const wObb of options.wallOBBs) {
+      if (obbOverlapSAT(itemOBB, wObb, 0.002).overlapping) {
+        return false;
+      }
+    }
   }
 
   if (!options?.allowOverlap) {
@@ -193,9 +338,10 @@ function tryPlace(
       z: Number(position.z.toFixed(3)),
     },
     rotation: Number(rotation.toFixed(4)),
-    dimensions: { ...def.dimensions },
+    dimensions: { ...dims },
     primaryMaterialId: options?.primaryMaterialId ?? def.defaultMaterialId,
     accentColor: options?.accentColor ?? def.accentColor,
+    ...(options?.hideOverheadCabinets ? { hideOverheadCabinets: true } : {}),
     source: 'inferred',
   };
 
@@ -228,6 +374,74 @@ function tryPlaceAny(
 }
 
 /**
+ * Generates deterministic wall-anchored poses facing inward across all 4 walls of a room
+ * (center first, then symmetric offsets along each wall) so fixtures avoid windows and door swings.
+ */
+function generateWallAnchorCandidates(
+  bounds: ReturnType<typeof computeRoomBounds>,
+  itemDepth: number,
+  wallGap = 0.08,
+  wallOrder: Array<'north' | 'south' | 'east' | 'west'> = ['west', 'east', 'south', 'north'],
+  wallInsets?: RoomWallInsets,
+): Array<{ pos: Point2D; rot: number }> {
+  const halfD = itemDepth * 0.5;
+  const insetN = halfD + (wallInsets ? wallInsets.north : wallGap);
+  const insetS = halfD + (wallInsets ? wallInsets.south : wallGap);
+  const insetE = halfD + (wallInsets ? wallInsets.east : wallGap);
+  const insetW = halfD + (wallInsets ? wallInsets.west : wallGap);
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+  const xOffsets = [0, -0.12, 0.12, -0.22, 0.22, -0.30, 0.30, -0.36, 0.36].map((f) => bounds.width * f);
+  const zOffsets = [0, -0.12, 0.12, -0.22, 0.22, -0.30, 0.30, -0.36, 0.36].map((f) => bounds.depth * f);
+
+  const out: Array<{ pos: Point2D; rot: number }> = [];
+  for (const side of wallOrder) {
+    if (side === 'north') {
+      for (const ox of xOffsets) out.push({ pos: { x: cx + ox, z: bounds.minZ + insetN }, rot: 0 });
+    } else if (side === 'south') {
+      for (const ox of xOffsets) out.push({ pos: { x: cx + ox, z: bounds.maxZ - insetS }, rot: Math.PI });
+    } else if (side === 'east') {
+      for (const oz of zOffsets) out.push({ pos: { x: bounds.maxX - insetE, z: cz + oz }, rot: -Math.PI / 2 });
+    } else {
+      for (const oz of zOffsets) out.push({ pos: { x: bounds.minX + insetW, z: cz + oz }, rot: Math.PI / 2 });
+    }
+  }
+  return out;
+}
+
+/**
+ * Generates deterministic corner + mid-wall poses for compact bathroom fixtures (WC, vanity, shower).
+ */
+function generateCornerCandidates(
+  bounds: ReturnType<typeof computeRoomBounds>,
+  itemW: number,
+  itemD: number,
+  wallGap = 0.06,
+  wallInsets?: RoomWallInsets,
+): Array<{ pos: Point2D; rot: number }> {
+  const gN = wallInsets ? wallInsets.north : wallGap;
+  const gS = wallInsets ? wallInsets.south : wallGap;
+  const gE = wallInsets ? wallInsets.east : wallGap;
+  const gW = wallInsets ? wallInsets.west : wallGap;
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+  return [
+    { pos: { x: bounds.minX + itemW * 0.5 + gW, z: bounds.minZ + itemD * 0.5 + gN }, rot: 0 },
+    { pos: { x: bounds.maxX - itemW * 0.5 - gE, z: bounds.minZ + itemD * 0.5 + gN }, rot: 0 },
+    { pos: { x: bounds.maxX - itemW * 0.5 - gE, z: bounds.maxZ - itemD * 0.5 - gS }, rot: Math.PI },
+    { pos: { x: bounds.minX + itemW * 0.5 + gW, z: bounds.maxZ - itemD * 0.5 - gS }, rot: Math.PI },
+    { pos: { x: bounds.maxX - itemD * 0.5 - gE, z: bounds.minZ + itemW * 0.5 + gN }, rot: -Math.PI / 2 },
+    { pos: { x: bounds.minX + itemD * 0.5 + gW, z: bounds.maxZ - itemW * 0.5 - gS }, rot: Math.PI / 2 },
+    { pos: { x: bounds.maxX - itemD * 0.5 - gE, z: bounds.maxZ - itemW * 0.5 - gS }, rot: -Math.PI / 2 },
+    { pos: { x: bounds.minX + itemD * 0.5 + gW, z: bounds.minZ + itemW * 0.5 + gN }, rot: Math.PI / 2 },
+    { pos: { x: bounds.maxX - itemD * 0.5 - gE, z: cz }, rot: -Math.PI / 2 },
+    { pos: { x: bounds.minX + itemD * 0.5 + gW, z: cz }, rot: Math.PI / 2 },
+    { pos: { x: cx, z: bounds.maxZ - itemD * 0.5 - gS }, rot: Math.PI },
+    { pos: { x: cx, z: bounds.minZ + itemD * 0.5 + gN }, rot: 0 },
+  ];
+}
+
+/**
  * Room-aware automatic interior furnishing engine.
  * Respects room dimensions, door clearances, furniture AABB collisions, and walking paths.
  */
@@ -249,6 +463,8 @@ export function autoFurnishRoom(
     ? [...precomputed.doorClearances, ...staircaseClearances]
     : [...buildDoorClearances(floor), ...staircaseClearances];
   const windowClearances = precomputed ? precomputed.windowClearances : buildWindowClearances(floor);
+  const wallOBBs = precomputed ? precomputed.wallOBBs : buildWallSlabOBBs(floor);
+  const wallInsets = computeRoomWallInsets(room, floor);
   const placed: FurnitureItem[] = [];
   const occupied: Rect2D[] = [];
   const safeCenter = getPolygonInteriorPoint(room.boundary);
@@ -259,25 +475,30 @@ export function autoFurnishRoom(
 
   switch (room.type) {
     case 'bedroom': {
-      // Skip oversized beds in cramped rooms; prefer wall-anchored poses before any floating center fallback
+      // Prefer solid window-free walls first so bed headboards never cover windows.
       const bedAsset = w >= 3.6 && d >= 3.3 ? 'asset-bed-king' : 'asset-bed-queen';
+      const bedDef = findFurnitureAsset(bedAsset)!;
+      const hd = bedDef.dimensions.depth * 0.5;
       const wallBedCandidates = [
-        { pos: { x: bounds.minX + Math.min(w * 0.48, 1.85), z: bounds.minZ + 1.18 }, rot: 0 },
-        { pos: { x: bounds.maxX - Math.min(w * 0.48, 1.85), z: bounds.minZ + 1.18 }, rot: 0 },
-        { pos: { x: bounds.maxX - 1.18, z: cz }, rot: -Math.PI / 2 },
-        { pos: { x: bounds.minX + 1.18, z: cz }, rot: Math.PI / 2 },
-        { pos: { x: bounds.maxX - 1.18, z: bounds.minZ + 1.2 }, rot: -Math.PI / 2 },
-        { pos: { x: bounds.minX + 1.18, z: bounds.minZ + 1.2 }, rot: Math.PI / 2 },
-        { pos: { x: cx, z: bounds.maxZ - 1.18 }, rot: Math.PI },
+        { pos: { x: bounds.minX + Math.min(w * 0.48, 1.85), z: bounds.minZ + hd + wallInsets.north }, rot: 0 },
+        { pos: { x: bounds.maxX - Math.min(w * 0.48, 1.85), z: bounds.minZ + hd + wallInsets.north }, rot: 0 },
+        { pos: { x: cx, z: bounds.maxZ - hd - wallInsets.south }, rot: Math.PI },
+        { pos: { x: bounds.maxX - Math.min(w * 0.48, 1.85), z: bounds.maxZ - hd - wallInsets.south }, rot: Math.PI },
+        { pos: { x: bounds.minX + Math.min(w * 0.48, 1.85), z: bounds.maxZ - hd - wallInsets.south }, rot: Math.PI },
+        { pos: { x: bounds.maxX - hd - wallInsets.east, z: cz }, rot: -Math.PI / 2 },
+        { pos: { x: bounds.minX + hd + wallInsets.west, z: cz }, rot: Math.PI / 2 },
+        { pos: { x: bounds.maxX - hd - wallInsets.east, z: bounds.minZ + Math.min(d * 0.42, 1.55) }, rot: -Math.PI / 2 },
+        { pos: { x: bounds.minX + hd + wallInsets.west, z: bounds.minZ + Math.min(d * 0.42, 1.55) }, rot: Math.PI / 2 },
+        { pos: { x: bounds.maxX - hd - wallInsets.east, z: bounds.maxZ - Math.min(d * 0.42, 1.55) }, rot: -Math.PI / 2 },
+        { pos: { x: bounds.minX + hd + wallInsets.west, z: bounds.maxZ - Math.min(d * 0.42, 1.55) }, rot: Math.PI / 2 },
       ];
+      // Strict pass 1: avoid windows completely
       const bedPlaced =
         tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, bedAsset, wallBedCandidates, {
           primaryMaterialId: accentMaterialId,
-          pad: 0.1,
-        }) ||
-        tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, bedAsset, wallBedCandidates, {
-          primaryMaterialId: accentMaterialId,
-          pad: 0.06,
+          avoidWindows: true,
+          pad: 0.08,
+          wallOBBs,
         }) ||
         (bedAsset !== 'asset-bed-queen' &&
           tryPlaceAny(
@@ -288,17 +509,39 @@ export function autoFurnishRoom(
             windowClearances,
             room,
             'asset-bed-queen',
-            [...wallBedCandidates, { pos: { x: cx, z: cz }, rot: 0 }],
-            { primaryMaterialId: accentMaterialId, pad: 0.08 },
+            wallBedCandidates,
+            { primaryMaterialId: accentMaterialId, avoidWindows: true, pad: 0.08, wallOBBs },
           )) ||
-        tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, bedAsset, [{ pos: { x: cx, z: cz }, rot: 0 }], {
+        // Fallback pass 2: allow under-window headboard only if zero window-free wall fits the bed
+        tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, bedAsset, wallBedCandidates, {
           primaryMaterialId: accentMaterialId,
-          pad: 0.1,
-        });
+          avoidWindows: false,
+          pad: 0.08,
+          wallOBBs,
+        }) ||
+        tryPlaceAny(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-bed-queen',
+          [...wallBedCandidates, { pos: { x: cx, z: cz }, rot: 0 }],
+          { primaryMaterialId: accentMaterialId, avoidWindows: false, pad: 0.08, wallOBBs },
+        );
 
-      if (bedPlaced) {
-        const bedItem = placed[placed.length - 1];
-        if (Math.abs(bedItem.rotation) < 0.2) {
+      const bedItem = bedPlaced ? placed[placed.length - 1] : null;
+      if (bedItem) {
+        // Place nightstands flanking headboard for ALL 4 rotations
+        const rot = bedItem.rotation;
+        const sideX = Math.cos(rot);
+        const sideZ = -Math.sin(rot);
+        const backX = -Math.sin(rot);
+        const backZ = -Math.cos(rot);
+        const lateral = bedItem.dimensions.width * 0.5 + 0.32;
+        const headShift = bedItem.dimensions.depth * 0.5 - 0.25;
+        for (const s of [-1, 1]) {
           tryPlace(
             placed,
             occupied,
@@ -307,71 +550,131 @@ export function autoFurnishRoom(
             windowClearances,
             room,
             'asset-nightstand',
-            { x: bedItem.position.x - bedItem.dimensions.width * 0.5 - 0.34, z: bedItem.position.z - 0.78 },
-            0,
-          );
-          tryPlace(
-            placed,
-            occupied,
-            roomRect,
-            doorClearances,
-            windowClearances,
-            room,
-            'asset-nightstand',
-            { x: bedItem.position.x + bedItem.dimensions.width * 0.5 + 0.34, z: bedItem.position.z - 0.78 },
-            0,
+            {
+              x: bedItem.position.x + sideX * s * lateral + backX * headShift,
+              z: bedItem.position.z + sideZ * s * lateral + backZ * headShift,
+            },
+            rot,
+            { avoidWindows: false, pad: 0.04, wallOBBs },
           );
         }
       }
 
       if (w >= 2.8 && d >= 2.8) {
-        tryPlaceAny(
+        const wardrobeCandidates = generateWallAnchorCandidates(bounds, 0.6, 0.08, ['south', 'east', 'west', 'north'], wallInsets);
+        for (const wc of wardrobeCandidates) {
+          const trialPlaced = [...placed];
+          const trialOccupied = [...occupied];
+          if (
+            !tryPlace(
+              trialPlaced,
+              trialOccupied,
+              roomRect,
+              doorClearances,
+              windowClearances,
+              room,
+              'asset-wardrobe-sliding',
+              wc.pos,
+              wc.rot,
+              { avoidWindows: true, pad: 0.12, wallOBBs },
+            )
+          ) {
+            continue;
+          }
+          const circ = analyzeRoomCirculation(room, floor, trialPlaced, {
+            mainPathWidth: BODY_WIDTH,
+            bodyWidth: BODY_WIDTH,
+          });
+          const narrow = circ.narrowestCorridorMeters;
+          if (
+            circ.disconnectedOpeningPairs.length === 0 &&
+            circ.isolatedAreaSqm <= 0.5 &&
+            circ.unreachableItemIds.length === 0 &&
+            (narrow === null || narrow >= BODY_WIDTH)
+          ) {
+            placed.push(trialPlaced[trialPlaced.length - 1]);
+            occupied.push(trialOccupied[trialOccupied.length - 1]);
+            break;
+          }
+        }
+      }
+
+      // Anchor bedroom rug directly underneath the actual placed bed (never detached at room centroid)
+      if (bedItem) {
+        const fwdX = Math.sin(bedItem.rotation);
+        const fwdZ = Math.cos(bedItem.rotation);
+        const rugPos = {
+          x: bedItem.position.x + fwdX * 0.32,
+          z: bedItem.position.z + fwdZ * 0.32,
+        };
+        tryPlace(
           placed,
           occupied,
           roomRect,
           doorClearances,
           windowClearances,
           room,
-          'asset-wardrobe-sliding',
-          [
-            { pos: { x: bounds.maxX - 0.45, z: bounds.maxZ - 1.15 }, rot: Math.PI / 2 },
-            { pos: { x: bounds.minX + 0.45, z: bounds.maxZ - 1.15 }, rot: Math.PI / 2 },
-            { pos: { x: bounds.maxX - 0.45, z: bounds.minZ + 1.15 }, rot: Math.PI / 2 },
-            { pos: { x: bounds.minX + 0.45, z: bounds.minZ + 1.15 }, rot: Math.PI / 2 },
-            { pos: { x: cx, z: bounds.maxZ - 0.45 }, rot: Math.PI },
-          ],
-          { avoidWindows: true, pad: 0.15 },
+          'asset-rug-large',
+          rugPos,
+          bedItem.rotation,
+          { allowOverlap: true },
+        );
+      } else {
+        tryPlace(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-rug-large',
+          { x: cx, z: cz + 0.1 },
+          0,
+          { allowOverlap: true },
         );
       }
 
-      tryPlace(
-        placed,
-        occupied,
-        roomRect,
-        doorClearances,
-        windowClearances,
-        room,
-        'asset-rug-large',
-        { x: cx, z: cz + 0.2 },
-        0,
-        { allowOverlap: true },
-      );
-
       if (w >= 3.4 && d >= 3.4) {
-        tryPlaceAny(
-          placed,
-          occupied,
-          roomRect,
-          doorClearances,
-          windowClearances,
-          room,
-          'asset-desk',
-          [
-            { pos: { x: bounds.minX + 0.85, z: bounds.maxZ - 0.55 }, rot: Math.PI },
-            { pos: { x: bounds.maxX - 0.85, z: bounds.maxZ - 0.55 }, rot: Math.PI },
-          ],
-          { pad: 0.2 },
-        );
+        const deskInsetS = 0.29 + wallInsets.south;
+        const deskCandidates = [
+          { pos: { x: bounds.minX + 0.6 + wallInsets.west + 0.12, z: bounds.maxZ - deskInsetS }, rot: Math.PI },
+          { pos: { x: bounds.maxX - 0.6 - wallInsets.east - 0.12, z: bounds.maxZ - deskInsetS }, rot: Math.PI },
+        ];
+        for (const dc of deskCandidates) {
+          const trialPlaced = [...placed];
+          const trialOccupied = [...occupied];
+          if (
+            !tryPlace(
+              trialPlaced,
+              trialOccupied,
+              roomRect,
+              doorClearances,
+              windowClearances,
+              room,
+              'asset-desk',
+              dc.pos,
+              dc.rot,
+              { pad: 0.56, wallOBBs },
+            )
+          ) {
+            continue;
+          }
+          const circ = analyzeRoomCirculation(room, floor, trialPlaced, {
+            mainPathWidth: BODY_WIDTH,
+            bodyWidth: BODY_WIDTH,
+          });
+          const narrow = circ.narrowestCorridorMeters;
+          if (
+            circ.disconnectedOpeningPairs.length === 0 &&
+            circ.isolatedAreaSqm <= 0.5 &&
+            circ.unreachableItemIds.length === 0 &&
+            (narrow === null || narrow >= BODY_WIDTH)
+          ) {
+            placed.push(trialPlaced[trialPlaced.length - 1]);
+            occupied.push(trialOccupied[trialOccupied.length - 1]);
+            break;
+          }
+        }
       }
       break;
     }
@@ -528,6 +831,122 @@ export function autoFurnishRoom(
 
     case 'living':
     case 'lounge': {
+      // 1. Place TV console + opposing sofa as a coherent paired seating zone,
+      //    strictly preferring a window-free wall for the TV console first.
+      const tvCandidates = generateWallAnchorCandidates(bounds, 0.42, 0.08, ['north', 'west', 'east', 'south'], wallInsets);
+      let tvItem: FurnitureItem | null = null;
+      let sofaItem: FurnitureItem | null = null;
+
+      // Pass 1: find a window-free TV anchor that ALSO permits an opposing sofa without blocking doors.
+      for (const tvCand of tvCandidates) {
+        const trialPlaced: FurnitureItem[] = [];
+        const trialOccupied: Rect2D[] = [];
+        if (
+          !tryPlace(trialPlaced, trialOccupied, roomRect, doorClearances, windowClearances, room, 'asset-tv-unit', tvCand.pos, tvCand.rot, {
+            avoidWindows: true,
+            pad: 0.06,
+            wallOBBs,
+          })
+        ) {
+          continue;
+        }
+        const fwdX = Math.sin(tvCand.rot);
+        const fwdZ = Math.cos(tvCand.rot);
+        const oppCandidates: Array<{ pos: Point2D; rot: number }> = [2.35, 2.75, 1.95, 3.15].map((dist) => ({
+          pos: { x: tvCand.pos.x + fwdX * dist, z: tvCand.pos.z + fwdZ * dist },
+          rot: tvCand.rot + Math.PI,
+        }));
+        const pairedSofa = tryPlaceAny(
+          trialPlaced,
+          trialOccupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-sofa-3seat',
+          oppCandidates,
+          { primaryMaterialId: accentMaterialId, avoidWindows: false, pad: 0.08, wallOBBs },
+        );
+        if (pairedSofa) {
+          placed.push(...trialPlaced);
+          occupied.push(...trialOccupied);
+          tvItem = trialPlaced[0];
+          sofaItem = trialPlaced[1];
+          break;
+        }
+      }
+
+      // Pass 2: place TV independently (window-free preferred), then best available sofa.
+      if (!tvItem) {
+        const tvPlaced =
+          tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, 'asset-tv-unit', tvCandidates, {
+            avoidWindows: true,
+            pad: 0.06,
+            wallOBBs,
+          }) ||
+          tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, 'asset-tv-unit', tvCandidates, {
+            avoidWindows: false,
+            pad: 0.06,
+            wallOBBs,
+          });
+        tvItem = tvPlaced ? placed[placed.length - 1] : null;
+      }
+
+      if (!sofaItem) {
+        const sofaCandidates: Array<{ pos: Point2D; rot: number }> = [];
+        if (tvItem) {
+          const fwdX = Math.sin(tvItem.rotation);
+          const fwdZ = Math.cos(tvItem.rotation);
+          for (const dist of [2.35, 2.75, 1.95, 3.15]) {
+            sofaCandidates.push({
+              pos: { x: tvItem.position.x + fwdX * dist, z: tvItem.position.z + fwdZ * dist },
+              rot: tvItem.rotation + Math.PI,
+            });
+          }
+        }
+        sofaCandidates.push(
+          ...generateWallAnchorCandidates(bounds, 0.92, 0.1, ['south', 'east', 'west', 'north'], wallInsets),
+        );
+        const lShapeCandidates = generateWallAnchorCandidates(bounds, 1.55, 0.12, ['south', 'east', 'west', 'north'], wallInsets);
+        const sofaPlaced =
+          tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, 'asset-sofa-3seat', sofaCandidates, {
+            primaryMaterialId: accentMaterialId,
+            avoidWindows: false,
+            pad: 0.08,
+            wallOBBs,
+          }) ||
+          (w >= 4.8 && d >= 4.2 &&
+            tryPlaceAny(placed, occupied, roomRect, doorClearances, windowClearances, room, 'asset-sofa-lshape', lShapeCandidates, {
+              primaryMaterialId: accentMaterialId,
+              avoidWindows: false,
+              pad: 0.08,
+              wallOBBs,
+            }));
+        sofaItem = sofaPlaced ? placed[placed.length - 1] : null;
+      }
+
+      // 3. Center rug & coffee table between sofa and TV (or inside safe living centroid).
+      let zoneX = cx;
+      let zoneZ = cz;
+      let zoneRot = 0;
+      if (sofaItem && tvItem) {
+        zoneX = (sofaItem.position.x + tvItem.position.x) * 0.5;
+        zoneZ = (sofaItem.position.z + tvItem.position.z) * 0.5;
+        zoneRot = tvItem.rotation;
+      } else if (sofaItem) {
+        const fwdX = Math.sin(sofaItem.rotation);
+        const fwdZ = Math.cos(sofaItem.rotation);
+        zoneX = sofaItem.position.x + fwdX * 1.15;
+        zoneZ = sofaItem.position.z + fwdZ * 1.15;
+        zoneRot = sofaItem.rotation;
+      } else if (tvItem) {
+        const fwdX = Math.sin(tvItem.rotation);
+        const fwdZ = Math.cos(tvItem.rotation);
+        zoneX = tvItem.position.x + fwdX * 1.35;
+        zoneZ = tvItem.position.z + fwdZ * 1.35;
+        zoneRot = tvItem.rotation;
+      }
+
       tryPlace(
         placed,
         occupied,
@@ -536,26 +955,9 @@ export function autoFurnishRoom(
         windowClearances,
         room,
         'asset-rug-large',
-        { x: cx, z: cz },
-        0,
+        { x: zoneX, z: zoneZ },
+        zoneRot,
         { allowOverlap: true },
-      );
-      const sofaAsset = w >= 4.2 && d >= 3.8 ? 'asset-sofa-lshape' : 'asset-sofa-3seat';
-      tryPlaceAny(
-        placed,
-        occupied,
-        roomRect,
-        doorClearances,
-        windowClearances,
-        room,
-        sofaAsset,
-        [
-          { pos: { x: cx, z: bounds.maxZ - 0.85 }, rot: Math.PI },
-          { pos: { x: cx, z: bounds.minZ + 0.85 }, rot: 0 },
-          { pos: { x: bounds.maxX - 0.85, z: cz }, rot: -Math.PI / 2 },
-          { pos: { x: bounds.minX + 0.85, z: cz }, rot: Math.PI / 2 },
-        ],
-        { primaryMaterialId: accentMaterialId, pad: 0.15 },
       );
       tryPlaceAny(
         placed,
@@ -566,27 +968,11 @@ export function autoFurnishRoom(
         room,
         'asset-coffee-table',
         [
-          { pos: { x: cx, z: cz + 0.05 }, rot: 0 },
-          { pos: { x: cx, z: cz - 0.3 }, rot: 0 },
-          { pos: { x: cx + 0.4, z: cz }, rot: Math.PI / 2 },
+          { pos: { x: zoneX, z: zoneZ }, rot: zoneRot },
+          { pos: { x: zoneX, z: zoneZ }, rot: zoneRot + Math.PI / 2 },
+          { pos: { x: cx, z: cz }, rot: 0 },
         ],
-        { pad: 0.25 },
-      );
-      tryPlaceAny(
-        placed,
-        occupied,
-        roomRect,
-        doorClearances,
-        windowClearances,
-        room,
-        'asset-tv-unit',
-        [
-          { pos: { x: cx, z: bounds.minZ + 0.42 }, rot: 0 },
-          { pos: { x: cx, z: bounds.maxZ - 0.42 }, rot: Math.PI },
-          { pos: { x: bounds.minX + 0.42, z: cz }, rot: Math.PI / 2 },
-          { pos: { x: bounds.maxX - 0.42, z: cz }, rot: -Math.PI / 2 },
-        ],
-        { avoidWindows: false, pad: 0.1 },
+        { pad: 0.14 },
       );
       tryPlaceAny(
         placed,
@@ -597,9 +983,12 @@ export function autoFurnishRoom(
         room,
         'asset-floor-lamp',
         [
-          { pos: { x: bounds.maxX - 0.45, z: bounds.maxZ - 0.45 }, rot: 0 },
-          { pos: { x: bounds.minX + 0.45, z: bounds.maxZ - 0.45 }, rot: 0 },
+          { pos: { x: bounds.maxX - 0.5, z: bounds.maxZ - 0.5 }, rot: 0 },
+          { pos: { x: bounds.minX + 0.5, z: bounds.maxZ - 0.5 }, rot: 0 },
+          { pos: { x: bounds.maxX - 0.5, z: bounds.minZ + 0.5 }, rot: 0 },
+          { pos: { x: bounds.minX + 0.5, z: bounds.minZ + 0.5 }, rot: 0 },
         ],
+        { avoidWindows: true, pad: 0.1 },
       );
       break;
     }
@@ -623,37 +1012,69 @@ export function autoFurnishRoom(
     }
 
     case 'kitchen': {
-      tryPlaceAny(
-        placed,
-        occupied,
-        roomRect,
-        doorClearances,
-        windowClearances,
-        room,
-        'asset-kitchen-counter',
-        [
-          { pos: { x: cx, z: bounds.minZ + 0.46 }, rot: 0 },
-          { pos: { x: cx, z: bounds.maxZ - 0.46 }, rot: Math.PI },
-          { pos: { x: bounds.minX + 0.46, z: cz }, rot: Math.PI / 2 },
-          { pos: { x: bounds.maxX - 0.46, z: cz }, rot: -Math.PI / 2 },
-        ],
-        { avoidWindows: false, pad: 0.08 },
-      );
-      tryPlaceAny(
-        placed,
-        occupied,
-        roomRect,
-        doorClearances,
-        windowClearances,
-        room,
-        'asset-kitchen-stove',
-        [
-          { pos: { x: bounds.maxX - 0.46, z: bounds.minZ + 1.55 }, rot: -Math.PI / 2 },
-          { pos: { x: bounds.minX + 0.46, z: bounds.minZ + 1.55 }, rot: Math.PI / 2 },
-          { pos: { x: bounds.maxX - 0.46, z: cz }, rot: -Math.PI / 2 },
-        ],
-        { avoidWindows: false, pad: 0.08 },
-      );
+      // Scan all 4 walls deterministically for counter, hob/oven, and refrigerator.
+      // Counters prefer solid window-free walls first so overhead cabinets can stay;
+      // if placed beneath a window, mark hideOverheadCabinets so glazing stays clear.
+      // For compact kitchens where 2.80 m misses doorway/plaster clearances, step down deterministically.
+      const counterDef = findFurnitureAsset('asset-kitchen-counter')!;
+      const cHalfD = counterDef.dimensions.depth * 0.5;
+      const counterWidths = [counterDef.dimensions.width, 2.2, 1.8];
+      let counterPlaced = false;
+      for (const cw of counterWidths) {
+        const cHalfW = cw * 0.5;
+        const overrideDimensions = cw === counterDef.dimensions.width ? undefined : { width: cw };
+        const counterCandidates = [
+          ...generateWallAnchorCandidates(bounds, counterDef.dimensions.depth, 0.06, ['south', 'west', 'east', 'north'], wallInsets),
+          { pos: { x: bounds.minX + cHalfD + wallInsets.west, z: bounds.maxZ - cHalfW - wallInsets.south }, rot: Math.PI / 2 },
+          { pos: { x: bounds.maxX - cHalfD - wallInsets.east, z: bounds.maxZ - cHalfW - wallInsets.south }, rot: -Math.PI / 2 },
+          { pos: { x: bounds.minX + cHalfD + wallInsets.west, z: bounds.minZ + cHalfW + wallInsets.north }, rot: Math.PI / 2 },
+          { pos: { x: bounds.maxX - cHalfD - wallInsets.east, z: bounds.minZ + cHalfW + wallInsets.north }, rot: -Math.PI / 2 },
+          { pos: { x: bounds.minX + cHalfW + wallInsets.west, z: bounds.maxZ - cHalfD - wallInsets.south }, rot: Math.PI },
+          { pos: { x: bounds.maxX - cHalfW - wallInsets.east, z: bounds.maxZ - cHalfD - wallInsets.south }, rot: Math.PI },
+        ];
+        counterPlaced = tryPlaceAny(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-kitchen-counter',
+          counterCandidates,
+          { avoidWindows: true, pad: 0.04, wallOBBs, overrideDimensions },
+        );
+        if (counterPlaced) break;
+        for (const cc of counterCandidates) {
+          const overlapsWin = counterBackOverlapsFloorWindow(
+            cc.pos,
+            cw,
+            counterDef.dimensions.depth,
+            cc.rot,
+            floor,
+          );
+          if (
+            tryPlace(
+              placed,
+              occupied,
+              roomRect,
+              doorClearances,
+              windowClearances,
+              room,
+              'asset-kitchen-counter',
+              cc.pos,
+              cc.rot,
+              { avoidWindows: false, pad: 0.04, wallOBBs, hideOverheadCabinets: overlapsWin, overrideDimensions },
+            )
+          ) {
+            counterPlaced = true;
+            break;
+          }
+        }
+        if (counterPlaced) break;
+      }
+      void counterPlaced;
+
+      const fridgeCandidates = generateCornerCandidates(bounds, 0.85, 0.72, 0.06, wallInsets);
       tryPlaceAny(
         placed,
         occupied,
@@ -662,18 +1083,49 @@ export function autoFurnishRoom(
         windowClearances,
         room,
         'asset-fridge',
-        [
-          { pos: { x: bounds.minX + 0.56, z: bounds.maxZ - 0.56 }, rot: Math.PI },
-          { pos: { x: bounds.maxX - 0.56, z: bounds.maxZ - 0.56 }, rot: Math.PI },
-          { pos: { x: bounds.minX + 0.56, z: bounds.minZ + 0.56 }, rot: 0 },
-        ],
-        { avoidWindows: true, pad: 0.08 },
-      );
+        fridgeCandidates,
+        { avoidWindows: true, pad: 0.04, wallOBBs },
+      ) ||
+        tryPlaceAny(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-fridge',
+          fridgeCandidates,
+          { avoidWindows: false, pad: 0.04, wallOBBs },
+        );
+      const stoveCandidates = generateWallAnchorCandidates(bounds, 0.65, 0.06, ['east', 'south', 'west', 'north'], wallInsets);
+      tryPlaceAny(
+        placed,
+        occupied,
+        roomRect,
+        doorClearances,
+        windowClearances,
+        room,
+        'asset-kitchen-stove',
+        stoveCandidates,
+        { avoidWindows: true, pad: 0.04, wallOBBs },
+      ) ||
+        tryPlaceAny(
+          placed,
+          occupied,
+          roomRect,
+          doorClearances,
+          windowClearances,
+          room,
+          'asset-kitchen-stove',
+          stoveCandidates,
+          { avoidWindows: false, pad: 0.04, wallOBBs },
+        );
       break;
     }
 
     case 'bathroom':
     case 'toilet': {
+      const wcCandidates = generateCornerCandidates(bounds, 0.44, 0.66, 0.06, wallInsets);
       tryPlaceAny(
         placed,
         occupied,
@@ -682,13 +1134,51 @@ export function autoFurnishRoom(
         windowClearances,
         room,
         'asset-toilet',
-        [
-          { pos: { x: bounds.minX + 0.42, z: bounds.minZ + 0.52 }, rot: 0 },
-          { pos: { x: bounds.maxX - 0.42, z: bounds.minZ + 0.52 }, rot: 0 },
-          { pos: { x: bounds.minX + 0.42, z: bounds.maxZ - 0.52 }, rot: Math.PI },
-        ],
-        { avoidWindows: false, pad: 0.06 },
+        wcCandidates,
+        { avoidWindows: false, pad: 0.04, wallOBBs },
       );
+      if (Math.min(w, d) >= 1.6 && Math.max(w, d) >= 1.75) {
+        const showerCandidates = generateCornerCandidates(bounds, 0.95, 0.95, 0.06, wallInsets);
+        for (const sc of showerCandidates) {
+          const trialPlaced = [...placed];
+          const trialOccupied = [...occupied];
+          if (
+            !tryPlace(
+              trialPlaced,
+              trialOccupied,
+              roomRect,
+              doorClearances,
+              windowClearances,
+              room,
+              'asset-shower',
+              sc.pos,
+              sc.rot,
+              { avoidWindows: false, pad: 0.56, wallOBBs },
+            )
+          ) {
+            continue;
+          }
+          const circ = analyzeRoomCirculation(room, floor, trialPlaced, {
+            mainPathWidth: BODY_WIDTH,
+            bodyWidth: BODY_WIDTH,
+          });
+          const narrow = circ.narrowestCorridorMeters;
+          if (
+            circ.disconnectedOpeningPairs.length === 0 &&
+            circ.isolatedAreaSqm <= 0.5 &&
+            circ.unreachableItemIds.length === 0 &&
+            (narrow === null || narrow >= BODY_WIDTH)
+          ) {
+            placed.push(trialPlaced[trialPlaced.length - 1]);
+            occupied.push(trialOccupied[trialOccupied.length - 1]);
+            break;
+          }
+        }
+      }
+      const vanityCandidates = [
+        ...generateCornerCandidates(bounds, 0.82, 0.48, 0.06, wallInsets),
+        ...generateWallAnchorCandidates(bounds, 0.48, 0.06, ['east', 'west', 'south', 'north'], wallInsets),
+      ];
       tryPlaceAny(
         placed,
         occupied,
@@ -697,14 +1187,9 @@ export function autoFurnishRoom(
         windowClearances,
         room,
         'asset-washbasin',
-        [
-          { pos: { x: bounds.maxX - 0.5, z: bounds.minZ + 0.42 }, rot: 0 },
-          { pos: { x: bounds.minX + 0.5, z: bounds.minZ + 0.42 }, rot: 0 },
-          { pos: { x: bounds.maxX - 0.5, z: bounds.maxZ - 0.42 }, rot: Math.PI },
-        ],
-        { avoidWindows: false, pad: 0.06 },
-      );
-      if (d >= 2.0 && w >= 1.55) {
+        vanityCandidates,
+        { avoidWindows: true, pad: 0.04, wallOBBs },
+      ) ||
         tryPlaceAny(
           placed,
           occupied,
@@ -712,20 +1197,16 @@ export function autoFurnishRoom(
           doorClearances,
           windowClearances,
           room,
-          'asset-shower',
-          [
-            { pos: { x: bounds.minX + 0.58, z: bounds.maxZ - 0.58 }, rot: 0 },
-            { pos: { x: bounds.maxX - 0.58, z: bounds.maxZ - 0.58 }, rot: 0 },
-          ],
-          { avoidWindows: false, pad: 0.06 },
+          'asset-washbasin',
+          vanityCandidates,
+          { avoidWindows: false, pad: 0.04, wallOBBs },
         );
-      }
       break;
     }
 
     case 'balcony':
     case 'verandah': {
-      // Keep narrow transit balconies connecting 2+ doors clear for unobstructed walking access
+      // Keep narrow transit balconies/porches connecting 2+ doors clear of seating
       const passageCount = getRoomPassageOpenings(room, floor).length;
       const isNarrowTransitBalcony = Math.min(w, d) < 1.85 && passageCount >= 2;
       if (!isNarrowTransitBalcony) {
@@ -739,32 +1220,47 @@ export function autoFurnishRoom(
           'asset-outdoor-chair',
           [
             { pos: { x: cx, z: cz }, rot: 0 },
-            { pos: { x: bounds.minX + 0.75, z: cz }, rot: 0 },
-            { pos: { x: bounds.maxX - 0.75, z: cz }, rot: 0 },
+            { pos: { x: bounds.minX + 0.85, z: cz }, rot: 0 },
+            { pos: { x: bounds.maxX - 0.85, z: cz }, rot: 0 },
           ],
         );
       }
-      tryPlace(
+      // Check planters only against actual swinging doors (not wide open porch archways)
+      // so flanking porch corners can receive planters without blocking entry circulation.
+      const solidDoorOnly = floor.openings
+        .filter((op) => op.type === 'door' || op.type === 'sliding_door' || op.type === 'gate')
+        .map((op) => {
+          const wall = floor.walls.find((ww) => ww.id === op.wallId);
+          return wall ? getDoorClearanceRect(wall, op) : null;
+        })
+        .filter((r): r is Rect2D => Boolean(r));
+      tryPlaceAny(
         placed,
         occupied,
         roomRect,
-        doorClearances,
+        solidDoorOnly,
         windowClearances,
         room,
         'asset-planter',
-        { x: bounds.minX + 0.42, z: cz },
-        0,
+        [
+          { pos: { x: bounds.minX + 0.24 + wallInsets.west, z: cz }, rot: 0 },
+          { pos: { x: bounds.minX + 0.24 + wallInsets.west, z: bounds.maxZ - 0.24 - wallInsets.south }, rot: 0 },
+        ],
+        { avoidWindows: false, pad: 0.04, wallOBBs },
       );
-      tryPlace(
+      tryPlaceAny(
         placed,
         occupied,
         roomRect,
-        doorClearances,
+        solidDoorOnly,
         windowClearances,
         room,
         'asset-planter',
-        { x: bounds.maxX - 0.42, z: cz },
-        0,
+        [
+          { pos: { x: bounds.maxX - 0.24 - wallInsets.east, z: cz }, rot: 0 },
+          { pos: { x: bounds.maxX - 0.24 - wallInsets.east, z: bounds.maxZ - 0.24 - wallInsets.south }, rot: 0 },
+        ],
+        { avoidWindows: false, pad: 0.04, wallOBBs },
       );
       break;
     }
@@ -797,9 +1293,10 @@ export function autoFurnishRoom(
         room,
         'asset-planter',
         [
-          { pos: { x: bounds.maxX - 0.42, z: cz }, rot: 0 },
-          { pos: { x: bounds.minX + 0.42, z: cz }, rot: 0 },
+          { pos: { x: bounds.maxX - 0.24 - wallInsets.east, z: cz }, rot: 0 },
+          { pos: { x: bounds.minX + 0.24 + wallInsets.west, z: cz }, rot: 0 },
         ],
+        { wallOBBs },
       );
       break;
     }
@@ -816,12 +1313,12 @@ export function autoFurnishRoom(
           room,
           'asset-desk',
           [
-            { pos: { x: bounds.minX + 0.55, z: cz }, rot: Math.PI / 2 },
-            { pos: { x: bounds.maxX - 0.55, z: cz }, rot: -Math.PI / 2 },
-            { pos: { x: cx, z: bounds.minZ + 0.55 }, rot: 0 },
-            { pos: { x: cx, z: bounds.maxZ - 0.55 }, rot: Math.PI },
+            { pos: { x: bounds.minX + 0.29 + wallInsets.west, z: cz }, rot: Math.PI / 2 },
+            { pos: { x: bounds.maxX - 0.29 - wallInsets.east, z: cz }, rot: -Math.PI / 2 },
+            { pos: { x: cx, z: bounds.minZ + 0.29 + wallInsets.north }, rot: 0 },
+            { pos: { x: cx, z: bounds.maxZ - 0.29 - wallInsets.south }, rot: Math.PI },
           ],
-          { pad: 0.12 },
+          { pad: 0.12, wallOBBs },
         );
         if (w >= 2.2 && d >= 2.2) {
           tryPlaceAny(
@@ -833,9 +1330,10 @@ export function autoFurnishRoom(
             room,
             'asset-floor-lamp',
             [
-              { pos: { x: bounds.maxX - 0.42, z: bounds.maxZ - 0.42 }, rot: 0 },
-              { pos: { x: bounds.minX + 0.42, z: bounds.maxZ - 0.42 }, rot: 0 },
+              { pos: { x: bounds.maxX - 0.22 - wallInsets.east - 0.08, z: bounds.maxZ - 0.22 - wallInsets.south - 0.08 }, rot: 0 },
+              { pos: { x: bounds.minX + 0.22 + wallInsets.west + 0.08, z: bounds.maxZ - 0.22 - wallInsets.south - 0.08 }, rot: 0 },
             ],
+            { wallOBBs },
           );
         }
       }
@@ -855,6 +1353,7 @@ export function autoFurnishFloor(floor: Floor): FurnitureItem[] {
     doorClearances: buildDoorClearances(floor),
     windowClearances: buildWindowClearances(floor),
     staircaseClearances: buildStaircaseClearances(floor),
+    wallOBBs: buildWallSlabOBBs(floor),
   };
   const result: FurnitureItem[] = [];
   for (const room of floor.rooms) {

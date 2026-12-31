@@ -1,5 +1,351 @@
 [
   {
+    "id": "proj-6621d15d",
+    "name": "download",
+    "description": "Reconstructed from uploaded drawing \"download.png\".",
+    "status": "draft",
+    "createdAt": "2026-12-31T13:11:08.142Z",
+    "lastModified": "2026-12-31T13:11:08.342Z",
+    "uploadedPlans": [
+      {
+        "id": "plan-48171491",
+        "projectId": "proj-6621d15d",
+        "fileName": "download.png",
+        "mimeType": "image/png",
+        "dataUrl": "/api/uploads/proj-6621d15d-f89dbd81.png",
+        "serverPath": "proj-6621d15d-f89dbd81.png",
+        "widthPx": 188,
+        "heightPx": 148,
+        "fileSizeBytes": 4152,
+        "assignedFloorIds": [
+          "floor-0"
+        ],
+        "floorRegionHint": "full",
+        "rotationDeg": 0,
+        "brightness": 100,
+        "contrast": 100,
+        "processingStatus": "analyzing",
+        "uploadedAt": "2026-12-31T13:11:08.342Z"
+      }
+    ],
+    "customMaterials": [
+      {
+        "id": "mat-marble-ivory",
+        "name": "Statuario Ivory Marble",
+        "category": "marble",
+        "baseColor": "#c9c3b8",
+        "secondaryColor": "#857d71",
+        "roughness": 0.24,
+        "metalness": 0.04,
+        "bumpScale": 0.01,
+        "textureScale": 2.2,
+        "description": "Honed luxury marble with soft warm grey veining for living spaces and lobbies."
+      },
+      {
+        "id": "mat-granite-charcoal",
+        "name": "Deccan Black Granite",
+        "category": "granite",
+        "baseColor": "#2c2f34",
+        "secondaryColor": "#4c5158",
+        "roughness": 0.24,
+        "metalness": 0.08,
+        "bumpScale": 0.015,
+        "textureScale": 3,
+        "description": "Speckled dark granite suited for kitchen countertops, steps, and exterior plinths."
+      },
+      {
+        "id": "mat-wood-teak",
+        "name": "Burmese Warm Teak",
+        "category": "wood",
+        "baseColor": "#7a5233",
+        "secondaryColor": "#543620",
+        "roughness": 0.48,
+        "metalness": 0.02,
+        "bumpScale": 0.025,
+        "textureScale": 1.8,
+        "description": "Rich natural teak timber ideal for louvers, doors, cabinetry, and ceiling soffits."
+      },
+      {
+        "id": "mat-wood-oak",
+        "name": "Smoked Engineered Oak",
+        "category": "engineered_wood",
+        "baseColor": "#a3825c",
+        "secondaryColor": "#7d6142",
+        "roughness": 0.42,
+        "metalness": 0,
+        "bumpScale": 0.02,
+        "textureScale": 2.4,
+        "description": "Wide-plank engineered wood flooring with subtle grain variation for bedrooms."
+      },
+      {
+        "id": "mat-wood-walnut",
+        "name": "American Walnut",
+        "category": "wood",
+        "baseColor": "#4a3527",
+        "secondaryColor": "#2f2017",
+        "roughness": 0.44,
+        "metalness": 0.03,
+        "bumpScale": 0.022,
+        "textureScale": 2,
+        "description": "Deep walnut finish for contemporary furniture, sideboards, and feature panels."
+      },
+      {
+        "id": "mat-concrete-arch",
+        "name": "Board-Formed Concrete",
+        "category": "concrete",
+        "baseColor": "#7d8084",
+        "secondaryColor": "#63666a",
+        "roughness": 0.82,
+        "metalness": 0.02,
+        "bumpScale": 0.045,
+        "textureScale": 1.5,
+        "description": "Architectural fair-faced concrete for slabs, parapets, and minimalist facades."
+      },
+      {
+        "id": "mat-stone-travertine",
+        "name": "Honed Kota Limestone",
+        "category": "stone",
+        "baseColor": "#b5ab9a",
+        "secondaryColor": "#918776",
+        "roughness": 0.72,
+        "metalness": 0,
+        "bumpScale": 0.04,
+        "textureScale": 2,
+        "description": "Natural textured limestone suited for exterior cladding, verandahs, and driveways."
+      },
+      {
+        "id": "mat-stone-slate",
+        "name": "Cobble Basalt Stone",
+        "category": "stone",
+        "baseColor": "#4b4e54",
+        "secondaryColor": "#36393e",
+        "roughness": 0.85,
+        "metalness": 0.02,
+        "bumpScale": 0.055,
+        "textureScale": 2.8,
+        "description": "Textured exterior basalt pavers for parking porticos and courtyard pathways."
+      },
+      {
+        "id": "mat-tile-ceramic",
+        "name": "Sandstone Ceramic Tile",
+        "category": "ceramic_tile",
+        "baseColor": "#cfc6b8",
+        "secondaryColor": "#a89f92",
+        "roughness": 0.36,
+        "metalness": 0.02,
+        "bumpScale": 0.02,
+        "textureScale": 3.2,
+        "description": "Large-format rectified ceramic tile for kitchens, utilities, and wet areas."
+      },
+      {
+        "id": "mat-tile-bath",
+        "name": "Mist Grey Porcelain",
+        "category": "ceramic_tile",
+        "baseColor": "#8d949b",
+        "secondaryColor": "#6f767e",
+        "roughness": 0.42,
+        "metalness": 0.02,
+        "bumpScale": 0.018,
+        "textureScale": 3,
+        "description": "Slip-resistant matte porcelain tile for bathrooms and utility rooms."
+      },
+      {
+        "id": "mat-glass-clear",
+        "name": "Architectural Clear Glass",
+        "category": "glass",
+        "baseColor": "#b8ced6",
+        "roughness": 0.06,
+        "metalness": 0.1,
+        "bumpScale": 0,
+        "textureScale": 1,
+        "opacity": 0.34,
+        "description": "Low-iron architectural glazing for windows, sliding doors, and balcony rails."
+      },
+      {
+        "id": "mat-metal-bronze",
+        "name": "Anodized Dark Bronze",
+        "category": "metal",
+        "baseColor": "#2c2926",
+        "roughness": 0.28,
+        "metalness": 0.88,
+        "bumpScale": 0.006,
+        "textureScale": 1.5,
+        "description": "Precision extruded aluminum finish for window frames, railings, and hardware."
+      },
+      {
+        "id": "mat-metal-brass",
+        "name": "Brushed Architectural Brass",
+        "category": "metal",
+        "baseColor": "#c39c58",
+        "roughness": 0.22,
+        "metalness": 0.92,
+        "bumpScale": 0.005,
+        "textureScale": 1.5,
+        "description": "Warm satin brass accent for light fixtures, handles, and interior trims."
+      },
+      {
+        "id": "mat-paint-warm-white",
+        "name": "Alabaster Lime Plaster",
+        "category": "paint",
+        "baseColor": "#cac4ba",
+        "secondaryColor": "#b7b0a5",
+        "roughness": 0.88,
+        "metalness": 0,
+        "bumpScale": 0.015,
+        "textureScale": 2,
+        "description": "Soft matte mineral plaster for warm contemporary exterior and interior walls."
+      },
+      {
+        "id": "mat-paint-greige",
+        "name": "Warm Graphite Stucco",
+        "category": "paint",
+        "baseColor": "#52565e",
+        "secondaryColor": "#43464d",
+        "roughness": 0.86,
+        "metalness": 0,
+        "bumpScale": 0.018,
+        "textureScale": 2,
+        "description": "Architectural charcoal stucco finish for accent elevations and feature walls."
+      },
+      {
+        "id": "mat-paint-ivory-int",
+        "name": "Warm Linen Interior",
+        "category": "paint",
+        "baseColor": "#c8c0b4",
+        "secondaryColor": "#bab2a5",
+        "roughness": 0.9,
+        "metalness": 0,
+        "bumpScale": 0.009,
+        "textureScale": 2.5,
+        "description": "Low-sheen neutral emulsion designed for interior rooms and ceilings."
+      },
+      {
+        "id": "mat-paint-sage",
+        "name": "Muted Olive Plaster",
+        "category": "paint",
+        "baseColor": "#6f7869",
+        "secondaryColor": "#60685b",
+        "roughness": 0.88,
+        "metalness": 0,
+        "bumpScale": 0.012,
+        "textureScale": 2,
+        "description": "Restrained organic accent paint for bedrooms and calm lounge spaces."
+      },
+      {
+        "id": "mat-paint-terracotta",
+        "name": "Sienna Clay Wash",
+        "category": "paint",
+        "baseColor": "#9b6b52",
+        "secondaryColor": "#845943",
+        "roughness": 0.9,
+        "metalness": 0,
+        "bumpScale": 0.016,
+        "textureScale": 2,
+        "description": "Earthy matte clay tone suited for Indian contemporary accent walls."
+      },
+      {
+        "id": "mat-fabric-boucle",
+        "name": "Oatmeal Linen Weave",
+        "category": "fabric",
+        "baseColor": "#c8c0b3",
+        "secondaryColor": "#aba294",
+        "roughness": 0.94,
+        "metalness": 0,
+        "bumpScale": 0.03,
+        "textureScale": 4,
+        "description": "Woven matte upholstery fabric for sofas, lounge chairs, and drapery."
+      },
+      {
+        "id": "mat-fabric-charcoal",
+        "name": "Slate Tweed Upholstery",
+        "category": "fabric",
+        "baseColor": "#484d55",
+        "secondaryColor": "#3a3e45",
+        "roughness": 0.92,
+        "metalness": 0,
+        "bumpScale": 0.028,
+        "textureScale": 4.2,
+        "description": "Durable dark woven fabric suited for beds, dining chairs, and rugs."
+      },
+      {
+        "id": "mat-leather-cognac",
+        "name": "Saddle Cognac Leather",
+        "category": "leather",
+        "baseColor": "#7a4b2a",
+        "secondaryColor": "#5c361d",
+        "roughness": 0.38,
+        "metalness": 0.02,
+        "bumpScale": 0.014,
+        "textureScale": 3,
+        "description": "Supple full-grain leather with soft sheen for statement lounge seating."
+      }
+    ],
+    "renders": [],
+    "aiNotes": [],
+    "building": {
+      "id": "bldg-32a888db",
+      "buildingType": "Residential Building",
+      "architecturalStyle": "Contemporary Indian",
+      "units": "metric",
+      "footprint": {
+        "width": 0,
+        "depth": 0
+      },
+      "plotDimensions": {
+        "width": 14,
+        "depth": 14
+      },
+      "floors": [
+        {
+          "id": "floor-0",
+          "name": "Ground Floor",
+          "level": 0,
+          "elevation": 0,
+          "height": 3.1,
+          "slabThickness": 0.22,
+          "rooms": [],
+          "walls": [],
+          "openings": [],
+          "staircases": [],
+          "columns": [],
+          "furniture": [],
+          "source": "unknown"
+        }
+      ],
+      "exterior": {
+        "style": "contemporary_indian",
+        "facadeMaterialId": "mat-paint-warm-white",
+        "accentCladdingMaterialId": "mat-wood-teak",
+        "plinthMaterialId": "mat-stone-slate",
+        "roofStyle": "cantilever_overhang",
+        "windowStyle": "aluminum_slim",
+        "railingStyle": "frameless_glass",
+        "showLandscaping": true,
+        "treeDensity": "moderate",
+        "showBoundaryWall": true,
+        "showDriveway": true,
+        "showOutdoorLighting": true,
+        "showLouvers": true
+      },
+      "lighting": {
+        "mood": "golden_hour",
+        "sunAzimuth": 138,
+        "sunElevation": 32,
+        "sunIntensity": 2.6,
+        "ambientIntensity": 0.62,
+        "exposure": 1.08,
+        "interiorWarmth": 0.85,
+        "enableShadows": true
+      },
+      "calibration": {
+        "isCalibrated": false,
+        "warningMessage": "Upload a floor plan drawing and calibrate one known dimension for exact scale."
+      },
+      "renderQuality": "high"
+    },
+    "thumbnailUrl": "/api/uploads/proj-6621d15d-f89dbd81.png"
+  },
+  {
     "id": "proj-90dce90f",
     "name": "Plan B Villa Test",
     "description": "E2E test upload for plan_b_villa.jpg",

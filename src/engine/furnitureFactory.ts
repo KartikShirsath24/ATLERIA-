@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { findMaterial } from '../data/materials';
-import { FurnitureItem, MaterialSpec } from '../types/architecture';
+import { Floor, FurnitureItem, MaterialSpec } from '../types/architecture';
 import { loadAndNormalizeGltf } from './gltfAssetLoader';
 import { getSharedMaterial, getThreeMaterial } from './proceduralTextures';
 
@@ -96,6 +96,56 @@ function makeTaperedLeg(
   return leg;
 }
 
+export interface FurnitureBuildOptions {
+  hideOverheadCabinets?: boolean;
+}
+
+/**
+ * Determines whether a kitchen counter's back wall span overlaps any window opening on the floor
+ * so overhead wall cabinets and tall backsplashes never obstruct window glazing.
+ */
+export function doesKitchenCounterOverlapWindow(item: FurnitureItem, floor: Floor): boolean {
+  if (item.category !== 'kitchen_counter') return false;
+  const { width: W, depth: D } = item.dimensions;
+  const rot = item.rotation || 0;
+  // Counter front faces (+sin(rot), +cos(rot)) in Three.js Y-up space, so back faces (-sin, -cos).
+  const backX = item.position.x - Math.sin(rot) * (D * 0.5);
+  const backZ = item.position.z - Math.cos(rot) * (D * 0.5);
+  const cDirX = Math.cos(rot);
+  const cDirZ = -Math.sin(rot);
+  const cHalf = W * 0.5;
+
+  for (const op of floor.openings) {
+    if (op.type !== 'window') continue;
+    const wall = floor.walls.find((w) => w.id === op.wallId);
+    if (!wall) continue;
+    const wx = wall.end.x - wall.start.x;
+    const wz = wall.end.z - wall.start.z;
+    const wLen = Math.hypot(wx, wz);
+    if (wLen < 1e-4) continue;
+    const wDirX = wx / wLen;
+    const wDirZ = wz / wLen;
+    if (Math.abs(cDirX * wDirX + cDirZ * wDirZ) < 0.85) continue;
+
+    // Perpendicular distance from counter back centerline to host wall centerline
+    const relX = backX - wall.start.x;
+    const relZ = backZ - wall.start.z;
+    const perp = Math.abs(relX * -wDirZ + relZ * wDirX);
+    if (perp > Math.max(0.32, wall.thickness * 0.5 + 0.24)) continue;
+
+    // Project counter span onto host wall line and compare against window opening span
+    const tCenter = relX * wDirX + relZ * wDirZ;
+    const cMin = tCenter - cHalf;
+    const cMax = tCenter + cHalf;
+    const wMin = op.offsetAlongWall - op.width * 0.5;
+    const wMax = op.offsetAlongWall + op.width * 0.5;
+    if (Math.min(cMax, wMax) - Math.max(cMin, wMin) > 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Builds sculpted architectural 3D furniture pivoted at bottom-center (y = 0).
  * Supports custom external GLB/GLTF models with seamless procedural fallback.
@@ -107,6 +157,7 @@ export function buildFurnitureGroup(
   isSoftwareGl: boolean,
   onAsyncAssetReady?: () => void,
   onAssetError?: (url: string, err: unknown) => void,
+  renderOptions?: FurnitureBuildOptions,
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = item.id;
@@ -472,7 +523,8 @@ export function buildFurnitureGroup(
     }
 
     case 'kitchen_counter': {
-      // Base carcass + toe-kick + recessed doors & brass pulls + backsplash + honed countertop + sink + curved faucet + overhead cabinets
+      // Base carcass + toe-kick + recessed doors & brass pulls + honed countertop + sink + curved faucet
+      const hideOverhead = Boolean(item.hideOverheadCabinets || renderOptions?.hideOverheadCabinets);
       bodyHolder.add(makeBox(W - 0.04, 0.08, D - 0.08, 0, 0.04, -0.02, bronzeMat));
       bodyHolder.add(makeBox(W, H - 0.14, D, 0, 0.08 + (H - 0.14) * 0.5, 0, woodMat));
       const doors = Math.max(3, Math.round(W / 0.58));
@@ -483,8 +535,6 @@ export function buildFurnitureGroup(
         bodyHolder.add(makeBox(0.14, 0.016, 0.025, dx, H - 0.16, D * 0.5 + 0.028, brassMat, false));
       }
       bodyHolder.add(makeRoundedBox(W + 0.03, 0.055, D + 0.04, 0, H - 0.028, 0.01, 0.012, primaryMat));
-      // Backsplash panel
-      bodyHolder.add(makeBox(W, 0.65, 0.025, 0, H + 0.325, -D * 0.5 + 0.02, ceramicMat, false));
       // Recessed stainless sink + gooseneck faucet
       bodyHolder.add(makeBox(0.62, 0.025, 0.42, -W * 0.15, H + 0.006, 0, bronzeMat, false));
       const faucetCurve = new THREE.CatmullRomCurve3([
@@ -494,12 +544,23 @@ export function buildFurnitureGroup(
         new THREE.Vector3(-W * 0.15, H + 0.24, -D * 0.04),
       ]);
       bodyHolder.add(new THREE.Mesh(new THREE.TubeGeometry(faucetCurve, 12, 0.012, 8, false), brassMat));
-      // Overhead modular wall cabinets
-      bodyHolder.add(makeRoundedBox(W * 0.9, 0.68, 0.34, 0, 1.86, -D * 0.26, 0.012, linenMat));
-      for (let i = 0; i < Math.max(2, doors - 1); i++) {
-        const ow = (W * 0.88) / Math.max(2, doors - 1);
-        const ox = -W * 0.44 + ow * (i + 0.5);
-        bodyHolder.add(makeBox(0.012, 0.64, 0.012, ox + ow * 0.5 - 0.01, 1.86, -D * 0.26 + 0.175, bronzeMat, false));
+
+      if (hideOverhead) {
+        // Low 0.10 m stone upstand curb when positioned beneath a window so glazing stays unobstructed
+        bodyHolder.add(makeBox(W, 0.1, 0.025, 0, H + 0.05, -D * 0.5 + 0.02, primaryMat, false));
+      } else {
+        // Separate group for tall backsplash + overhead modular wall cabinets (solid walls only)
+        const overheadGroup = new THREE.Group();
+        overheadGroup.name = 'overhead-cabinets';
+        overheadGroup.userData = { kind: 'overhead_cabinets' };
+        overheadGroup.add(makeBox(W, 0.65, 0.025, 0, H + 0.325, -D * 0.5 + 0.02, ceramicMat, false));
+        overheadGroup.add(makeRoundedBox(W * 0.9, 0.68, 0.34, 0, 1.86, -D * 0.26, 0.012, linenMat));
+        for (let i = 0; i < Math.max(2, doors - 1); i++) {
+          const ow = (W * 0.88) / Math.max(2, doors - 1);
+          const ox = -W * 0.44 + ow * (i + 0.5);
+          overheadGroup.add(makeBox(0.012, 0.64, 0.012, ox + ow * 0.5 - 0.01, 1.86, -D * 0.26 + 0.175, bronzeMat, false));
+        }
+        bodyHolder.add(overheadGroup);
       }
       break;
     }

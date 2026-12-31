@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { findMaterial } from '../data/materials';
 import {
   CanonicalBuilding,
+  Column,
   Floor,
   MaterialSpec,
   Opening,
@@ -19,7 +20,7 @@ import {
   wallAngle,
   wallLength,
 } from '../utils/geometryMath';
-import { buildArchitecturalTree, buildFurnitureGroup } from './furnitureFactory';
+import { buildArchitecturalTree, buildFurnitureGroup, doesKitchenCounterOverlapWindow } from './furnitureFactory';
 import {
   applyWorldBoxUVs,
   createLabelSprite,
@@ -260,6 +261,369 @@ export function getOpenBalconyEdges(
   }
   return open;
 }
+
+export interface PrimaryEntranceInfo {
+  x: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+  foundExplicit: boolean;
+}
+
+/**
+ * Resolves the ground-floor primary entrance position and outward unit normal.
+ * Shared by site walkway/gate generation and hero camera framing so both agree.
+ */
+export function resolvePrimaryEntranceInfo(building: CanonicalBuilding): PrimaryEntranceInfo {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  building.floors.forEach((f) => {
+    f.rooms.forEach((r) => {
+      r.boundary.forEach((p) => {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minZ = Math.min(minZ, p.z);
+        maxZ = Math.max(maxZ, p.z);
+      });
+    });
+  });
+  const centerX = Number.isFinite(minX) ? (minX + maxX) * 0.5 : building.footprint.width * 0.5;
+  const fallbackZ = Number.isFinite(maxZ) ? maxZ : building.footprint.depth;
+
+  const groundFloor = building.floors.find((f) => f.level === 0) ?? building.floors[0];
+  if (!groundFloor) {
+    return { x: centerX, z: fallbackZ, dirX: 0, dirZ: 1, foundExplicit: false };
+  }
+
+  const extDoors = groundFloor.openings
+    .filter((op) => op.type === 'door' || op.type === 'gate' || op.type === 'sliding_door' || op.type === 'archway')
+    .map((op) => ({ op, wall: groundFloor.walls.find((w) => w.id === op.wallId) }))
+    .filter((x): x is { op: Opening; wall: Wall } => Boolean(x.wall && x.wall.isExternal));
+
+  const doorOnly = extDoors.filter((x) => x.op.type !== 'archway');
+  const chosen =
+    doorOnly.find((x) => x.op.isEntrance) ??
+    extDoors.find((x) => x.op.isEntrance) ??
+    doorOnly.find((x) => /\b(main|entry|entrance|front)\b/i.test(x.op.label ?? '')) ??
+    extDoors.find((x) => /\b(main|entry|entrance|front|porch)\b/i.test(x.op.label ?? '')) ??
+    doorOnly[0];
+
+  if (!chosen) {
+    return { x: centerX, z: fallbackZ, dirX: 0, dirZ: 1, foundExplicit: false };
+  }
+
+  const ang = wallAngle(chosen.wall);
+  const len = wallLength(chosen.wall);
+  const off = clampOpeningOffset(len, chosen.op.width, chosen.op.offsetAlongWall);
+  const x = chosen.wall.start.x + Math.cos(ang) * off;
+  const z = chosen.wall.start.z + Math.sin(ang) * off;
+  const sign = resolveExteriorNormalSign(chosen.wall, chosen.op, groundFloor.rooms);
+  const nx = -Math.sin(ang) * sign;
+  const nz = Math.cos(ang) * sign;
+  const nLen = Math.hypot(nx, nz) || 1;
+  return { x, z, dirX: nx / nLen, dirZ: nz / nLen, foundExplicit: true };
+}
+
+export interface ColumnRenderSpec {
+  render: boolean;
+  width: number;
+  depth: number;
+  useFacadeMaterial: boolean;
+}
+
+/**
+ * Integrates inferred columns cleanly into walls without deleting explicit structural columns.
+ * - Explicit columns (`detected` / `manual`) render verbatim.
+ * - Inferred columns strictly inside interior wall intersections covered by >=2 walls are skipped
+ *   to avoid protruding concrete stubs duplicating mitered wall junctions.
+ * - Inferred columns on exterior corners are clamped flush to the local wall thickness and tinted
+ *   with the facade material so they read as integrated pilasters instead of protruding raw blocks.
+ */
+export function resolveColumnRenderSpec(col: Column, floor: Floor): ColumnRenderSpec {
+  if (col.source === 'detected' || col.source === 'confirmed') {
+    return {
+      render: true,
+      width: col.width,
+      depth: col.depth,
+      useFacadeMaterial: false,
+    };
+  }
+  const touchingWalls = floor.walls.filter(
+    (w) => pointToSegmentDistance(col.position, w.start, w.end) <= Math.max(0.18, w.thickness * 0.9),
+  );
+  if (touchingWalls.length === 0) {
+    return {
+      render: true,
+      width: col.width,
+      depth: col.depth,
+      useFacadeMaterial: false,
+    };
+  }
+  const touchesExternal = touchingWalls.some((w) => w.isExternal);
+  if (!touchesExternal) {
+    // Already represented by intersecting interior walls — skip duplicate protruding concrete block.
+    if (touchingWalls.length >= 2) {
+      return { render: false, width: 0, depth: 0, useFacadeMaterial: false };
+    }
+    const t = Math.max(0.1, touchingWalls[0].thickness);
+    return {
+      render: true,
+      width: Math.min(col.width, t),
+      depth: Math.min(col.depth, t),
+      useFacadeMaterial: false,
+    };
+  }
+  const maxExtT = Math.max(
+    0.16,
+    ...touchingWalls.filter((w) => w.isExternal).map((w) => w.thickness),
+  );
+  return {
+    render: true,
+    width: Math.min(col.width, maxExtT),
+    depth: Math.min(col.depth, maxExtT),
+    useFacadeMaterial: true,
+  };
+}
+
+/**
+ * Only render a roof terrace deck when explicitly supported by architectural data
+ * (a top-floor staircase providing roof access or an explicit terrace room).
+ */
+export function shouldRenderRoofTerraceDeck(
+  building: CanonicalBuilding,
+  topFloor?: Floor,
+): boolean {
+  if (!topFloor) return false;
+  if (topFloor.staircases.length > 0) return true;
+  return building.floors.some((fl) =>
+    fl.rooms.some((r) => /\b(roof\s*terrace|terrace|deck)\b/i.test(r.name)),
+  );
+}
+
+function clusterSortedCoords(vals: number[], tol = 0.03): number[] {
+  const sorted = [...vals].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length === 0 || v - out[out.length - 1] > tol) {
+      out.push(v);
+    } else {
+      out[out.length - 1] = (out[out.length - 1] + v) * 0.5;
+    }
+  }
+  return out;
+}
+
+function loopSignedAreaXZ(pts: Point2D[]): number {
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    area += a.x * b.z - b.x * a.z;
+  }
+  return area * 0.5;
+}
+
+function mergeCollinearLoop(pts: Point2D[]): Point2D[] {
+  if (pts.length < 3) return pts;
+  const cleaned: Point2D[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[(i - 1 + pts.length) % pts.length];
+    const curr = pts[i];
+    const next = pts[(i + 1) % pts.length];
+    const d1x = curr.x - prev.x;
+    const d1z = curr.z - prev.z;
+    const d2x = next.x - curr.x;
+    const d2z = next.z - curr.z;
+    const l1 = Math.hypot(d1x, d1z);
+    const l2 = Math.hypot(d2x, d2z);
+    if (l1 < 1e-4 || l2 < 1e-4) continue;
+    const cross = Math.abs(d1x * d2z - d1z * d2x) / (l1 * l2);
+    if (cross > 1e-3) cleaned.push(curr);
+  }
+  return cleaned.length >= 3 ? cleaned : pts;
+}
+
+function offsetOrthogonalLoop(loop: Point2D[], margin: number): Point2D[] {
+  if (Math.abs(margin) < 1e-4 || loop.length < 3) return loop;
+  const n = loop.length;
+  const normals: Point2D[] = [];
+  let minLen = Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    minLen = Math.min(minLen, len);
+    // For CW outer loops in (x, +z) coords, right-hand interior gives outward normal (dz, -dx)
+    normals.push({ x: dz / len, z: -dx / len });
+  }
+  const tryMargin = (m: number): Point2D[] | null => {
+    const shifted = loop.map((p, i) => {
+      const nPrev = normals[(i - 1 + n) % n];
+      const nCurr = normals[i];
+      return {
+        x: p.x + (nPrev.x + nCurr.x) * m,
+        z: p.z + (nPrev.z + nCurr.z) * m,
+      };
+    });
+    // Ensure no edge flipped direction due to narrow notch crossing itself
+    for (let i = 0; i < n; i++) {
+      const a0 = loop[i];
+      const b0 = loop[(i + 1) % n];
+      const a1 = shifted[i];
+      const b1 = shifted[(i + 1) % n];
+      const dot = (b0.x - a0.x) * (b1.x - a1.x) + (b0.z - a0.z) * (b1.z - a1.z);
+      if (dot <= 0.01 * Math.max(0.01, minLen)) return null;
+    }
+    return shifted;
+  };
+  let cur = margin;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = tryMargin(cur);
+    if (res) return res;
+    cur *= 0.5;
+  }
+  return loop;
+}
+
+export interface FootprintPolygonLoops {
+  outers: Point2D[][];
+  holes: Point2D[][];
+  isOrthogonal: boolean;
+}
+
+/**
+ * Computes exact exterior perimeter polygon(s) (and optional interior courtyard holes)
+ * from a floor's union of room polygons — preserving concave notches, projecting bays,
+ * and recessed corners instead of collapsing to an axis-aligned bounding box.
+ */
+export function computeFloorFootprintLoops(
+  floor?: Floor,
+  margin = 0,
+): FootprintPolygonLoops {
+  if (!floor || floor.rooms.length === 0) {
+    return { outers: [], holes: [], isOrthogonal: true };
+  }
+
+  // Detect diagonal (non-axis-aligned) edges; fall back cleanly to actual room polygons (never AABB).
+  let hasDiagonal = false;
+  const allX: number[] = [];
+  const allZ: number[] = [];
+  for (const r of floor.rooms) {
+    if (r.boundary.length < 3) continue;
+    for (let i = 0; i < r.boundary.length; i++) {
+      const a = r.boundary[i];
+      const b = r.boundary[(i + 1) % r.boundary.length];
+      allX.push(a.x);
+      allZ.push(a.z);
+      const dx = Math.abs(b.x - a.x);
+      const dz = Math.abs(b.z - a.z);
+      if (dx > 0.05 && dz > 0.05) hasDiagonal = true;
+    }
+  }
+  if (hasDiagonal) {
+    return {
+      outers: floor.rooms.filter((r) => r.boundary.length >= 3).map((r) => r.boundary),
+      holes: [],
+      isOrthogonal: false,
+    };
+  }
+
+  const xs = clusterSortedCoords(allX, 0.03);
+  const zs = clusterSortedCoords(allZ, 0.03);
+  const nx = xs.length - 1;
+  const nz = zs.length - 1;
+  if (nx <= 0 || nz <= 0) {
+    return { outers: [], holes: [], isOrthogonal: true };
+  }
+
+  const occ: boolean[][] = Array.from({ length: nx }, () => Array<boolean>(nz).fill(false));
+  for (let i = 0; i < nx; i++) {
+    const mx = (xs[i] + xs[i + 1]) * 0.5;
+    for (let j = 0; j < nz; j++) {
+      const mz = (zs[j] + zs[j + 1]) * 0.5;
+      const pt = { x: mx, z: mz };
+      occ[i][j] = floor.rooms.some((r) => isPointInPolygon(pt, r.boundary));
+    }
+  }
+
+  interface DirEdge {
+    sx: number;
+    sz: number;
+    ex: number;
+    ez: number;
+    dx: number;
+    dz: number;
+    used: boolean;
+  }
+  const key = (x: number, z: number) => `${x.toFixed(3)},${z.toFixed(3)}`;
+  const byStart = new Map<string, DirEdge[]>();
+  const addEdge = (sx: number, sz: number, ex: number, ez: number) => {
+    const e: DirEdge = { sx, sz, ex, ez, dx: Math.sign(ex - sx), dz: Math.sign(ez - sz), used: false };
+    const k = key(sx, sz);
+    const arr = byStart.get(k) ?? [];
+    arr.push(e);
+    byStart.set(k, arr);
+  };
+
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      if (!occ[i][j]) continue;
+      if (j === 0 || !occ[i][j - 1]) addEdge(xs[i], zs[j], xs[i + 1], zs[j]);
+      if (i === nx - 1 || !occ[i + 1][j]) addEdge(xs[i + 1], zs[j], xs[i + 1], zs[j + 1]);
+      if (j === nz - 1 || !occ[i][j + 1]) addEdge(xs[i + 1], zs[j + 1], xs[i], zs[j + 1]);
+      if (i === 0 || !occ[i - 1][j]) addEdge(xs[i], zs[j + 1], xs[i], zs[j]);
+    }
+  }
+
+  const loops: Point2D[][] = [];
+  const allEdges = Array.from(byStart.values()).flat();
+  for (const startEdge of allEdges) {
+    if (startEdge.used) continue;
+    const pts: Point2D[] = [];
+    let curr: DirEdge | undefined = startEdge;
+    let guard = 0;
+    while (curr && !curr.used && guard++ < 2000) {
+      curr.used = true;
+      pts.push({ x: curr.sx, z: curr.sz });
+      const candidates: DirEdge[] = (byStart.get(key(curr.ex, curr.ez)) ?? []).filter((e) => !e.used);
+      if (candidates.length === 0) break;
+      if (candidates.length === 1) {
+        curr = candidates[0];
+      } else {
+        // Choose sharpest right-hand turn in (x, +z) so pinch vertices split cleanly
+        const cDx = curr.dx;
+        const cDz = curr.dz;
+        const turnScore = (e: DirEdge) => {
+          const cross = cDx * e.dz - cDz * e.dx; // +1 right turn, 0 straight, -1 left turn
+          if (cross > 0) return 3;
+          if (cross === 0) return 2;
+          return 1;
+        };
+        candidates.sort((a, b) => turnScore(b) - turnScore(a));
+        curr = candidates[0];
+      }
+    }
+    if (pts.length >= 3) {
+      loops.push(mergeCollinearLoop(pts));
+    }
+  }
+
+  const outers: Point2D[][] = [];
+  const holes: Point2D[][] = [];
+  for (const raw of loops) {
+    const area = loopSignedAreaXZ(raw);
+    if (Math.abs(area) < 0.05) continue;
+    const offset = margin !== 0 ? offsetOrthogonalLoop(raw, margin) : raw;
+    if (area > 0) outers.push(offset);
+    else holes.push(offset);
+  }
+  return { outers, holes, isOrthogonal: true };
+}
+
 
 /**
  * Builds an exact extruded horizontal slab directly from arbitrary room polygon vertices
@@ -862,43 +1226,54 @@ export function buildCanonicalBuildingScene(
   siteAo.position.set(centerX, -0.115, centerZ);
   siteGroup.add(siteAo);
 
-  // Raised plinth with recessed reveal groove
-  const plinth = new THREE.Mesh(makeWorldBox(fpW + 0.54, 0.2, fpD + 0.54, plinthTileM), plinthMat);
-  plinth.position.set(centerX, -0.1, centerZ);
-  plinth.receiveShadow = true;
-  plinth.castShadow = true;
-  siteGroup.add(plinth);
-
-  const reveal = new THREE.Mesh(makeWorldBox(fpW + 0.42, 0.06, fpD + 0.42, 1.5), bronzeMat);
-  reveal.position.set(centerX, -0.22, centerZ);
-  siteGroup.add(reveal);
-
-  // Resolve actual ground-floor main entrance position & outward direction (no hardcoded coordinates)
+  // Derive ground-floor stepped/concave exterior footprint loops (never blindly rectangular AABB)
   const groundFloor = building.floors.find((f) => f.level === 0) ?? building.floors[0];
-  let entryX = centerX;
-  let entryZ = maxZ;
-  let entryDirX = 0;
-  let entryDirZ = 1;
-  if (groundFloor) {
-    const extDoors = groundFloor.openings
-      .filter((op) => op.type === 'door' || op.type === 'gate' || op.type === 'sliding_door')
-      .map((op) => ({ op, wall: groundFloor.walls.find((w) => w.id === op.wallId) }))
-      .filter((x): x is { op: Opening; wall: Wall } => Boolean(x.wall && x.wall.isExternal));
-    const chosen =
-      extDoors.find((x) => x.op.isEntrance) ??
-      extDoors.find((x) => /\b(main|entry|entrance|front)\b/i.test(x.op.label ?? '')) ??
-      extDoors[0];
-    if (chosen) {
-      const ang = wallAngle(chosen.wall);
-      const len = wallLength(chosen.wall);
-      const off = clampOpeningOffset(len, chosen.op.width, chosen.op.offsetAlongWall);
-      entryX = chosen.wall.start.x + Math.cos(ang) * off;
-      entryZ = chosen.wall.start.z + Math.sin(ang) * off;
-      const sign = resolveExteriorNormalSign(chosen.wall, chosen.op, groundFloor.rooms);
-      entryDirX = -Math.sin(ang) * sign;
-      entryDirZ = Math.cos(ang) * sign;
+  const plinthLoops = computeFloorFootprintLoops(groundFloor, 0.27);
+  const revealLoops = computeFloorFootprintLoops(groundFloor, 0.21);
+
+  if (plinthLoops.outers.length > 0) {
+    for (const outer of plinthLoops.outers) {
+      const pGeo = buildPolygonSlabGeometry(
+        outer,
+        0.2,
+        plinthTileM,
+        plinthLoops.isOrthogonal ? plinthLoops.holes : undefined,
+      );
+      const pMesh = new THREE.Mesh(pGeo, plinthMat);
+      pMesh.name = 'building-plinth';
+      pMesh.position.y = -0.008;
+      pMesh.receiveShadow = true;
+      pMesh.castShadow = true;
+      siteGroup.add(pMesh);
     }
+    for (const outer of revealLoops.outers) {
+      const rGeo = buildPolygonSlabGeometry(
+        outer,
+        0.06,
+        1.5,
+        revealLoops.isOrthogonal ? revealLoops.holes : undefined,
+      );
+      const rMesh = new THREE.Mesh(rGeo, bronzeMat);
+      rMesh.name = 'building-plinth-reveal';
+      rMesh.position.y = -0.205;
+      siteGroup.add(rMesh);
+    }
+  } else {
+    // Empty-room fallback only
+    const plinth = new THREE.Mesh(makeWorldBox(fpW + 0.54, 0.2, fpD + 0.54, plinthTileM), plinthMat);
+    plinth.name = 'building-plinth';
+    plinth.position.set(centerX, -0.1, centerZ);
+    plinth.receiveShadow = true;
+    plinth.castShadow = true;
+    siteGroup.add(plinth);
   }
+
+  // Resolve actual ground-floor main entrance position & outward direction (shared with hero camera)
+  const entInfo = resolvePrimaryEntranceInfo(building);
+  const entryX = entInfo.x;
+  const entryZ = entInfo.z;
+  const entryDirX = entInfo.dirX;
+  const entryDirZ = entInfo.dirZ;
   const entryAngle = Math.atan2(entryDirX, entryDirZ);
   const entryGroup = new THREE.Group();
   entryGroup.position.set(entryX, 0, entryZ);
@@ -1362,6 +1737,35 @@ export function buildCanonicalBuildingScene(
         };
         fGroup.add(mesh);
         interactables.push(mesh);
+
+        // Architectural cutaway section cap (toggled visible in AlteriaViewport only when
+        // cutaway is active and localCutY strictly straddles [seg.bottomY, seg.topY]).
+        // Ensures solid clean plan-cut tops on sliced walls with ZERO caps over doors/windows.
+        const capMat = getSharedMaterial(
+          'cutaway-wall-cap',
+          () =>
+            new THREE.MeshBasicMaterial({
+              color: 0x262c36,
+              polygonOffset: true,
+              polygonOffsetFactor: -1,
+              polygonOffsetUnits: -1,
+            }),
+        );
+        const cap = new THREE.Mesh(new THREE.PlaneGeometry(segLen, wall.thickness + 0.004), capMat);
+        cap.rotation.order = 'YXZ';
+        cap.rotation.y = -ang;
+        cap.rotation.x = -Math.PI / 2;
+        cap.position.set(wall.start.x + ux * mid, seg.topY, wall.start.z + uz * mid);
+        cap.visible = false;
+        cap.name = `CutawayCap_${wall.id}_${seg.startOffset.toFixed(1)}`;
+        cap.userData = {
+          kind: 'cutaway_cap',
+          wallId: wall.id,
+          floorId: floor.id,
+          bottomY: seg.bottomY,
+          topY: seg.topY,
+        };
+        fGroup.add(cap);
       });
 
       if (options.selectedId && options.selectedId === wall.id) {
@@ -1411,19 +1815,52 @@ export function buildCanonicalBuildingScene(
       interactables.push(opGroup);
     });
 
-    // Structural RCC columns
+    // Structural RCC columns (preserve explicit columns; integrate inferred columns flush into walls)
     floor.columns.forEach((col) => {
+      const spec = resolveColumnRenderSpec(col, floor);
+      if (!spec.render) return;
       const isSlate = col.materialId === 'mat-stone-slate';
-      const colMat = isSlate ? plinthMat : concreteMat;
+      const colMat = spec.useFacadeMaterial ? extFacadeMat : isSlate ? plinthMat : concreteMat;
+      const colTileM = spec.useFacadeMaterial ? extTileM : isSlate ? plinthTileM : concreteTileM;
       const mesh = new THREE.Mesh(
-        makeWorldBox(col.width, col.height, col.depth, isSlate ? plinthTileM : concreteTileM),
+        makeWorldBox(spec.width, col.height, spec.depth, colTileM),
         colMat,
       );
       mesh.name = `Column_${col.id}`;
       mesh.position.set(col.position.x, col.height * 0.5, col.position.z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.userData = {
+        kind: 'column',
+        columnId: col.id,
+        floorId: floor.id,
+        source: col.source,
+      };
       fGroup.add(mesh);
+
+      const capMat = getSharedMaterial(
+        'cutaway-wall-cap',
+        () =>
+          new THREE.MeshBasicMaterial({
+            color: 0x262c36,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+          }),
+      );
+      const colCap = new THREE.Mesh(new THREE.PlaneGeometry(spec.width + 0.004, spec.depth + 0.004), capMat);
+      colCap.rotation.x = -Math.PI / 2;
+      colCap.position.set(col.position.x, col.height, col.position.z);
+      colCap.visible = false;
+      colCap.name = `CutawayCap_${col.id}`;
+      colCap.userData = {
+        kind: 'cutaway_cap',
+        columnId: col.id,
+        floorId: floor.id,
+        bottomY: 0,
+        topY: col.height,
+      };
+      fGroup.add(colCap);
     });
 
     // Helper to avoid placing decorative louvers or sconces over doors/windows
@@ -1580,6 +2017,9 @@ export function buildCanonicalBuildingScene(
     // Furniture (sculpted built-in + custom GLB/GLTF swap support)
     if (options.showFurniture) {
       floor.furniture.forEach((item) => {
+        const hideOverheadCabinets =
+          Boolean(item.hideOverheadCabinets) ||
+          (item.category === 'kitchen_counter' && doesKitchenCounterOverlapWindow(item, floor));
         const fMesh = buildFurnitureGroup(
           item,
           customMaterials,
@@ -1587,6 +2027,7 @@ export function buildCanonicalBuildingScene(
           options.isSoftwareGl,
           options.onAsyncAssetReady,
           options.onAssetError,
+          hideOverheadCabinets ? { hideOverheadCabinets: true } : undefined,
         );
         fGroup.add(fMesh);
         interactables.push(fMesh);
@@ -1642,71 +2083,117 @@ export function buildCanonicalBuildingScene(
   const rCenterZ = (rMinZ + rMaxZ) * 0.5;
 
   const roofStyle = building.exterior.roofStyle;
-  const overhang = roofStyle === 'cantilever_overhang' || roofStyle === 'pergola_terrace' ? 0.95 : 0.42;
-  const roofSlab = new THREE.Mesh(
-    makeWorldBox(rW + overhang * 2, 0.28, rD + overhang * 1.15, concreteTileM),
-    concreteMat,
-  );
-  roofSlab.position.set(rCenterX, 0.14, rCenterZ);
-  roofSlab.castShadow = true;
-  roofSlab.receiveShadow = true;
-  roofGroup.add(roofSlab);
+  // Compact architectural overhang preserves stepped bays/recesses instead of bridging across notches
+  const overhang = roofStyle === 'cantilever_overhang' || roofStyle === 'pergola_terrace' ? 0.42 : 0.32;
+  const roofLoops = computeFloorFootprintLoops(topFloor, overhang);
+
+  if (roofLoops.outers.length > 0) {
+    roofLoops.outers.forEach((outer, idx) => {
+      const slabGeo = buildPolygonSlabGeometry(
+        outer,
+        0.28,
+        concreteTileM,
+        roofLoops.isOrthogonal ? roofLoops.holes : undefined,
+      );
+      const slab = new THREE.Mesh(slabGeo, concreteMat);
+      slab.name = `roof-slab-${idx}`;
+      slab.position.y = 0.276;
+      slab.castShadow = true;
+      slab.receiveShadow = true;
+      roofGroup.add(slab);
+    });
+  } else {
+    const roofSlab = new THREE.Mesh(
+      makeWorldBox(rW + overhang * 2, 0.28, rD + overhang * 2, concreteTileM),
+      concreteMat,
+    );
+    roofSlab.position.set(rCenterX, 0.14, rCenterZ);
+    roofSlab.castShadow = true;
+    roofSlab.receiveShadow = true;
+    roofGroup.add(roofSlab);
+  }
 
   if (roofStyle === 'flat_parapet' || roofStyle === 'cantilever_overhang') {
-    const pH = 0.82;
-    const pT = 0.2;
-    const rw = rW + overhang * 2;
-    const rd = rD + overhang * 1.15;
-    const pN = new THREE.Mesh(makeWorldBox(rw, pH, pT, extTileM), extFacadeMat);
-    pN.position.set(rCenterX, 0.28 + pH * 0.5, rCenterZ - rd * 0.5 + pT * 0.5);
-    const pS = pN.clone();
-    pS.position.z = rCenterZ + rd * 0.5 - pT * 0.5;
-    const pW = new THREE.Mesh(makeWorldBox(pT, pH, rd, extTileM), extFacadeMat);
-    pW.position.set(rCenterX - rw * 0.5 + pT * 0.5, 0.28 + pH * 0.5, rCenterZ);
-    const pE = pW.clone();
-    pE.position.x = rCenterX + rw * 0.5 - pT * 0.5;
-    roofGroup.add(pN, pS, pW, pE);
+    const pH = 0.72;
+    const pT = 0.18;
+    const addPerimeterParapet = (loop: Point2D[], isHole: boolean) => {
+      const n = loop.length;
+      if (n < 3) return;
+      for (let i = 0; i < n; i++) {
+        const a = loop[i];
+        const b = loop[(i + 1) % n];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.08) continue;
+        const ang = Math.atan2(dz, dx);
+        // Outward normal for CW outer loop is (dz, -dx); invert for CCW hole loop
+        const sign = isHole ? -1 : 1;
+        const nx = (dz / segLen) * sign;
+        const nz = (-dx / segLen) * sign;
+        const inset = isHole ? -pT * 0.5 : pT * 0.5;
+        const prevA = loop[(i - 1 + n) % n];
+        const nextB = loop[(i + 2) % n];
+        const pDx = a.x - prevA.x;
+        const pDz = a.z - prevA.z;
+        const nDx = nextB.x - b.x;
+        const nDz = nextB.z - b.z;
+        // For CW outer loops in (x, +z), cross > 0 is convex corner (extend by pT/2); cross < 0 is concave (trim by pT/2)
+        const startCross = (pDx * dz - pDz * dx) * sign;
+        const endCross = (dx * nDz - dz * nDx) * sign;
+        const startExt = startCross > 0.01 ? pT * 0.5 : startCross < -0.01 ? -pT * 0.5 : 0;
+        const endExt = endCross > 0.01 ? pT * 0.5 : endCross < -0.01 ? -pT * 0.5 : 0;
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        const extLen = Math.max(0.05, segLen + startExt + endExt);
+        const shift = (endExt - startExt) * 0.5;
+        const midX = (a.x + b.x) * 0.5 - nx * inset + ux * shift;
+        const midZ = (a.z + b.z) * 0.5 - nz * inset + uz * shift;
 
-    const cN = new THREE.Mesh(makeWorldBox(rw + 0.08, 0.065, pT + 0.08, 1.5), bronzeMat);
-    cN.position.set(rCenterX, 0.28 + pH + 0.03, rCenterZ - rd * 0.5 + pT * 0.5);
-    const cS = cN.clone();
-    cS.position.z = rCenterZ + rd * 0.5 - pT * 0.5;
-    const cW = new THREE.Mesh(makeWorldBox(pT + 0.08, 0.065, rd + 0.08, 1.5), bronzeMat);
-    cW.position.set(rCenterX - rw * 0.5 + pT * 0.5, 0.28 + pH + 0.03, rCenterZ);
-    const cE = cW.clone();
-    cE.position.x = rCenterX + rw * 0.5 - pT * 0.5;
-    roofGroup.add(cN, cS, cW, cE);
+        const parapet = new THREE.Mesh(makeWorldBox(extLen, pH, pT, extTileM), extFacadeMat);
+        parapet.position.set(midX, 0.28 + pH * 0.5, midZ);
+        parapet.rotation.y = -ang;
+        parapet.castShadow = true;
+        parapet.receiveShadow = true;
+        roofGroup.add(parapet);
+
+        const coping = new THREE.Mesh(makeWorldBox(extLen + 0.04, 0.065, pT + 0.06, 1.5), bronzeMat);
+        coping.position.set(midX, 0.28 + pH + 0.03, midZ);
+        coping.rotation.y = -ang;
+        roofGroup.add(coping);
+      }
+    };
+
+    if (roofLoops.isOrthogonal && roofLoops.outers.length > 0) {
+      roofLoops.outers.forEach((loop) => addPerimeterParapet(loop, false));
+      roofLoops.holes.forEach((hole) => addPerimeterParapet(hole, true));
+    } else if (roofLoops.outers.length > 0) {
+      // Non-orthogonal fallback follows exact room loops
+      roofLoops.outers.forEach((loop) => addPerimeterParapet(loop, false));
+    }
 
     const stairCore = topFloor?.staircases[0];
 
-    // Only render decorative terrace deck when roof fits comfortably with >= 0.9m inner parapet clearance
-    const innerW = rw - pT * 2;
-    const innerD = rd - pT * 2;
-    if (innerW >= 6.8 && innerD >= 6.8) {
-      const deckW = Math.min(rW * 0.48, innerW - 2.2);
-      const deckD = Math.min(rD * 0.42, innerD - 2.2);
-      const deckX = rMinX + Math.max(0.9, pT + 0.85) + deckW * 0.5 - overhang * 0.35;
-      const deckZ = rMaxZ - Math.max(0.9, pT + 0.85) - deckD * 0.5 + overhang * 0.2;
-      const clampedDeckX = Math.max(
-        rCenterX - innerW * 0.5 + 0.9 + deckW * 0.5,
-        Math.min(rCenterX + innerW * 0.5 - 0.9 - deckW * 0.5, deckX),
-      );
-      const clampedDeckZ = Math.max(
-        rCenterZ - innerD * 0.5 + 0.9 + deckD * 0.5,
-        Math.min(rCenterZ + innerD * 0.5 - 0.9 - deckD * 0.5, deckZ),
-      );
-      let hitsMumty = false;
-      if (stairCore) {
-        const sb = getStairWorldBounds(stairCore);
-        hitsMumty =
-          clampedDeckX + deckW * 0.5 > sb.minX - 0.45 &&
-          clampedDeckX - deckW * 0.5 < sb.maxX + 0.45 &&
-          clampedDeckZ + deckD * 0.5 > sb.minZ - 0.45 &&
-          clampedDeckZ - deckD * 0.5 < sb.maxZ + 0.45;
-      }
-      if (!hitsMumty) {
+    // Only render a roof terrace deck when explicitly supported by architectural data
+    // (top-floor roof-access stair or explicit terrace room) AND strictly inside roof footprint.
+    if (shouldRenderRoofTerraceDeck(building, topFloor) && stairCore) {
+      const sb = getStairWorldBounds(stairCore);
+      const pad = 0.85;
+      const deckW = Math.min(4.2, Math.max(2.0, sb.maxX - sb.minX + pad * 2));
+      const deckD = Math.min(3.6, Math.max(2.0, sb.maxZ - sb.minZ + pad * 2));
+      const deckX = (sb.minX + sb.maxX) * 0.5;
+      const deckZ = sb.maxZ + deckD * 0.5 + 0.15;
+      const deckInside =
+        roofLoops.outers.length === 0 ||
+        [
+          { x: deckX - deckW * 0.5, z: deckZ - deckD * 0.5 },
+          { x: deckX + deckW * 0.5, z: deckZ - deckD * 0.5 },
+          { x: deckX + deckW * 0.5, z: deckZ + deckD * 0.5 },
+          { x: deckX - deckW * 0.5, z: deckZ + deckD * 0.5 },
+        ].every((pt) => roofLoops.outers.some((ol) => isPointInPolygon(pt, ol)));
+      if (deckInside) {
         const deck = new THREE.Mesh(makeWorldBox(deckW, 0.04, deckD, accentTileM), accentCladMat);
-        deck.position.set(clampedDeckX, 0.3, clampedDeckZ);
+        deck.position.set(deckX, 0.3, deckZ);
         deck.receiveShadow = true;
         deck.name = 'roof-terrace-deck';
         roofGroup.add(deck);
@@ -1754,11 +2241,18 @@ export function buildCanonicalBuildingScene(
     }
   } else if (roofStyle === 'pergola_terrace') {
     const beamCount = 9;
-    const spanW = rW + 1.2;
+    const spanW = rW + 0.6;
     for (let i = 0; i < beamCount; i++) {
       const bx = rCenterX - spanW * 0.46 + (i / (beamCount - 1)) * (spanW * 0.92);
+      const bz = rMaxZ - 1.1;
+      if (
+        roofLoops.outers.length > 0 &&
+        !roofLoops.outers.some((ol) => isPointInPolygon({ x: bx, z: bz }, ol))
+      ) {
+        continue;
+      }
       const beam = new THREE.Mesh(makeWorldBox(0.14, 0.26, rD * 0.42, accentTileM), accentCladMat);
-      beam.position.set(bx, 0.42, rMaxZ - 1.1);
+      beam.position.set(bx, 0.42, bz);
       beam.castShadow = true;
       roofGroup.add(beam);
     }

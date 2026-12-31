@@ -16,13 +16,30 @@ import {
   recalculateFloorElevations,
   signedPolygonArea,
   wallLength,
+  type OBB2D,
 } from './geometryMath';
+import type {
+  CanonicalBuilding,
+  Column,
+  Floor,
+  FurnitureItem,
+  Opening,
+  Room,
+  Wall,
+} from '../types/architecture';
 import {
   MAX_GRID_CELLS,
   analyzeRoomCirculation,
   buildCirculationGrid,
 } from './circulationGrid';
-import { autoFurnishFloor, repairFloorFurniture, repairRoomLayout } from './autoFurnish';
+import {
+  PLASTER_CLEARANCE_GAP,
+  autoFurnishFloor,
+  buildWallSlabOBBs,
+  computeRoomWallInsets,
+  repairFloorFurniture,
+  repairRoomLayout,
+} from './autoFurnish';
 import { buildSeedTwoFloorBuilding, createSeedProject } from '../data/seedProject';
 import { generateBlenderPythonScript } from './blenderExporter';
 import * as THREE from 'three';
@@ -41,11 +58,17 @@ import {
 } from './aiToCanonical';
 import {
   clipStairHoleToPolygon,
+  computeFloorFootprintLoops,
   computeWallEndpointExtensions,
   getOpenBalconyEdges,
   getStairWorldBounds,
+  resolveColumnRenderSpec,
   resolveExteriorNormalSign,
+  resolvePrimaryEntranceInfo,
+  shouldRenderRoofTerraceDeck,
 } from '../engine/buildingBuilder';
+import { doesKitchenCounterOverlapWindow } from '../engine/furnitureFactory';
+import { computeHeroCameraDirection } from '../engine/AlteriaViewport';
 import { verifyBuiltScene } from '../engine/sceneVerifier';
 import {
   createRevisionedScenePayload,
@@ -3156,5 +3179,690 @@ test('Phase D.4 [Task 2]: connectivity distinguishes door, archway, open-boundar
     assert.equal(ci.measurements?.primaryComponentSize, 4);
   }
 });
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase D.9: 3D Engine Quality & Architectural Visual Corrections
+// ──────────────────────────────────────────────────────────────────────────
+
+test('Phase D.9.1: computeFloorFootprintLoops preserves rectangular, stepped/concave, and courtyard-hole footprints with margins', () => {
+  const rectBldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Rect Footprint',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'Bedroom', type: 'bedroom', x: 6, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-d9-rect',
+  );
+  const rectLoops = computeFloorFootprintLoops(rectBldg.floors[0], 0.25);
+  assert.ok(rectLoops, 'Expected rectangular footprint loops');
+  assert.equal(rectLoops.outers.length, 1);
+  assert.equal(rectLoops.holes.length, 0);
+  assert.equal(rectLoops.outers[0].length, 4);
+  const rxs = rectLoops.outers[0].map((p) => p.x);
+  const rzs = rectLoops.outers[0].map((p) => p.z);
+  assert.ok(Math.abs(Math.min(...rxs) - -0.25) < 1e-4);
+  assert.ok(Math.abs(Math.max(...rxs) - 10.25) < 1e-4);
+  assert.ok(Math.abs(Math.min(...rzs) - -0.25) < 1e-4);
+  assert.ok(Math.abs(Math.max(...rzs) - 4.25) < 1e-4);
+
+  // L-shaped / stepped footprint (empty corner at x=6..10, z=0..4 must NOT be filled!)
+  const stepBldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Stepped Footprint',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 8, confidence: 0.95, source: 'detected' },
+            { name: 'Kitchen', type: 'kitchen', x: 6, z: 4, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-d9-stepped',
+  );
+  const stepLoops = computeFloorFootprintLoops(stepBldg.floors[0], 0.25);
+  assert.ok(stepLoops, 'Expected stepped footprint loops');
+  assert.equal(stepLoops.outers.length, 1);
+  assert.equal(stepLoops.holes.length, 0);
+  assert.equal(stepLoops.outers[0].length, 6, 'L-shaped union must have 6 vertices, not a 4-vertex AABB');
+
+  // Confirm NE notch (x > 6.6, z < 3.4) lies strictly outside the stepped outer loop
+  const outer = stepLoops.outers[0];
+  let inNotch = false;
+  for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+    const xi = outer[i].x, zi = outer[i].z;
+    const xj = outer[j].x, zj = outer[j].z;
+    const intersect = (zi > 1.5) !== (zj > 1.5) && 8.5 < ((xj - xi) * (1.5 - zi)) / (zj - zi) + xi;
+    if (intersect) inNotch = !inNotch;
+  }
+  assert.equal(inNotch, false, 'Empty NE notch (8.5, 1.5) must lie strictly outside stepped footprint loop');
+
+  // O-shaped ring with an enclosed courtyard hole
+  const ringBldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Courtyard Footprint',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'North Wing', type: 'living', x: 0, z: 0, width: 10, depth: 3, confidence: 0.95, source: 'detected' },
+            { name: 'South Wing', type: 'bedroom', x: 0, z: 7, width: 10, depth: 3, confidence: 0.95, source: 'detected' },
+            { name: 'West Wing', type: 'corridor', x: 0, z: 3, width: 3, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'East Wing', type: 'corridor', x: 7, z: 3, width: 3, depth: 4, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-d9-courtyard',
+  );
+  const ringLoops = computeFloorFootprintLoops(ringBldg.floors[0], 0.0);
+  assert.ok(ringLoops, 'Expected courtyard footprint loops');
+  assert.equal(ringLoops.outers.length, 1);
+  assert.equal(ringLoops.holes.length, 1, 'Ring layout must produce 1 courtyard hole loop');
+});
+
+test('Phase D.9.2: resolveColumnRenderSpec preserves explicit columns, skips redundant interior inferred columns, and clamps exterior inferred columns flush', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Column Spec',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'R1', type: 'living', x: 0, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'R2', type: 'dining', x: 4, z: 0, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'R3', type: 'kitchen', x: 0, z: 4, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+            { name: 'R4', type: 'bedroom', x: 4, z: 4, width: 4, depth: 4, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [],
+        },
+      ],
+    },
+    'bldg-d9-cols',
+  );
+  const floor = bldg.floors[0];
+
+  const explicitCol = {
+    id: 'col-exp-1',
+    floorId: floor.id,
+    position: { x: 4, z: 4 },
+    width: 0.35,
+    depth: 0.35,
+    height: floor.height,
+    materialId: 'mat-concrete-arch',
+    confidence: 0.95,
+    source: 'detected' as const,
+  };
+  const expSpec = resolveColumnRenderSpec(explicitCol, floor);
+  assert.equal(expSpec.render, true, 'Explicit detected column must always render');
+  assert.equal(expSpec.width, 0.35);
+  assert.equal(expSpec.depth, 0.35);
+  assert.equal(expSpec.useFacadeMaterial, false);
+
+  const confirmedCol = {
+    ...explicitCol,
+    id: 'col-conf-1',
+    source: 'confirmed' as const,
+  };
+  assert.equal(resolveColumnRenderSpec(confirmedCol, floor).render, true, 'Confirmed column must always render');
+
+  const interiorInferred = {
+    ...explicitCol,
+    id: 'col-inf-int',
+    width: 0.26,
+    depth: 0.26,
+    source: 'inferred' as const,
+  };
+  const intSpec = resolveColumnRenderSpec(interiorInferred, floor);
+  assert.equal(intSpec.render, false, 'Inferred interior column covered by intersecting walls must be skipped');
+
+  const exteriorInferred = {
+    ...explicitCol,
+    id: 'col-inf-ext',
+    position: { x: 0, z: 0 },
+    width: 0.26,
+    depth: 0.26,
+    source: 'inferred' as const,
+  };
+  const extSpec = resolveColumnRenderSpec(exteriorInferred, floor);
+  const maxExtT = Math.max(...floor.walls.filter((w) => w.isExternal).map((w) => w.thickness));
+  assert.equal(extSpec.render, true);
+  assert.ok(
+    extSpec.width <= maxExtT + 1e-4 && extSpec.depth <= maxExtT + 1e-4,
+    `Inferred exterior column (${extSpec.width}x${extSpec.depth}) must clamp flush to wall thickness (${maxExtT})`,
+  );
+  assert.equal(extSpec.useFacadeMaterial, true, 'Inferred exterior column must match exterior wall finish');
+});
+
+test('Phase D.9.3 & D.9.6: solid wall segments exclude openings for cutaway caps and roof terrace deck is gated by stairs/terrace room', () => {
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Caps & Roof Deck',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 5, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Main Door', roomName: 'Living', side: 'south', offsetRatio: 0.5, width: 1.2, isEntrance: true, confidence: 0.95, source: 'detected' },
+            { type: 'window', label: 'Front Win', roomName: 'Living', side: 'east', offsetRatio: 0.5, width: 1.6, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d9-caps',
+  );
+  const topFloor = bldg.floors[0];
+  assert.equal(shouldRenderRoofTerraceDeck(bldg, topFloor), false, 'Single-floor roof without stairs/terrace must not render roof deck');
+
+  // Verify solid wall segments along the south wall leave the entire doorway span clear at cutY=1.65m
+  const doorOp = topFloor.openings.find((o) => o.label === 'Main Door')!;
+  const southWall = topFloor.walls.find((w) => w.id === doorOp.wallId)!;
+  const segs = computeWallSegments(southWall, [doorOp]);
+  const solidAtCutY = segs.filter((s) => s.bottomY < 1.65 && s.topY > 1.65);
+  assert.equal(solidAtCutY.length, 2, 'Doorway must split south wall into 2 solid piers at cutY=1.65m');
+  for (const s of solidAtCutY) {
+    assert.equal(
+      s.startOffset < doorOp.offsetAlongWall && s.endOffset > doorOp.offsetAlongWall,
+      false,
+      'Solid segment at cutY=1.65m must never span across doorway center',
+    );
+  }
+
+  // Explicitly named Terrace room must re-enable roof terrace deck support
+  topFloor.rooms.push({
+    ...topFloor.rooms[0],
+    id: 'r-terrace',
+    name: 'Roof Terrace',
+    type: 'other',
+  });
+  assert.equal(shouldRenderRoofTerraceDeck(bldg, topFloor), true);
+});
+
+test('Phase D.9.5: computeHeroCameraDirection faces the building primary entrance normal at a 3/4 angle', () => {
+  const westBldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 West Entrance',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [{ name: 'Living', type: 'living', x: 0, z: 0, width: 6, depth: 5, confidence: 0.95, source: 'detected' }],
+          openings: [
+            { type: 'door', label: 'Main Entrance', roomName: 'Living', side: 'west', offsetRatio: 0.5, width: 1.0, isEntrance: true, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d9-hero-west',
+  );
+  const ent = resolvePrimaryEntranceInfo(westBldg);
+  assert.equal(ent.foundExplicit, true);
+  assert.ok(ent.dirX < -0.9, 'Expected west-facing outward entrance normal');
+  const dir = computeHeroCameraDirection(westBldg);
+  const dot = dir.x * ent.dirX + dir.z * ent.dirZ;
+  assert.ok(dot > 0.7, `Hero camera must face west entrance (dot=${dot.toFixed(2)})`);
+  assert.ok(dir.x < 0, 'Hero camera X must be on west side facing the entrance');
+});
+
+test('Phase D.9.4: autoFurnishFloor anchors rugs under beds, preserves manual furniture locks, and passes validation with 0 errors on D.7 Plan A & B if present', () => {
+  // Synthetic manual lock preservation test
+  const bldg = convertAiAnalysisToBuilding(
+    {
+      buildingType: 'D.9 Manual Lock',
+      architecturalStyle: 'Modern',
+      notes: [],
+      scaleWarning: 'Estimated.',
+      floors: [
+        {
+          name: 'Ground Floor',
+          level: 0,
+          hasStaircase: false,
+          rooms: [
+            { name: 'Master Bedroom', type: 'bedroom', x: 0, z: 0, width: 4.5, depth: 4.0, confidence: 0.95, source: 'detected' },
+          ],
+          openings: [
+            { type: 'door', label: 'Entry', roomName: 'Master Bedroom', side: 'south', offsetRatio: 0.5, width: 0.9, isEntrance: true, confidence: 0.95, source: 'detected' },
+            { type: 'window', label: 'W1', roomName: 'Master Bedroom', side: 'north', offsetRatio: 0.5, width: 1.6, confidence: 0.95, source: 'detected' },
+          ],
+        },
+      ],
+    },
+    'bldg-d9-lock',
+  );
+  const floor = bldg.floors[0];
+  const bed = floor.furniture.find((it) => it.assetId.startsWith('asset-bed-'));
+  const rug = floor.furniture.find((it) => it.assetId === 'asset-rug-large');
+  assert.ok(bed && rug, 'Expected bedroom to receive both bed and rug');
+  const distBedRug = Math.hypot(bed.position.x - rug.position.x, bed.position.z - rug.position.z);
+  assert.ok(distBedRug <= 0.6, `Bedroom rug must anchor beneath placed bed (dist=${distBedRug.toFixed(2)} m)`);
+
+  // Ensure manual locked item coordinates never shift during repairFloorFurniture
+  const manualItem = {
+    ...bed,
+    id: 'manual-locked-1',
+    position: { x: 2.25, z: 2.0 },
+    source: 'confirmed' as const,
+  };
+  floor.furniture = [manualItem];
+  const repaired = repairFloorFurniture(floor, { lockedItemIds: ['manual-locked-1'] });
+  const after = repaired.floor.furniture.find((it) => it.id === 'manual-locked-1')!;
+  assert.equal(after.position.x, 2.25);
+  assert.equal(after.position.z, 2.0);
+  assert.equal(repaired.movedIds.includes('manual-locked-1'), false);
+
+  // If D.7 live extractions exist under /tmp, assert 0 validator errors & rich furnishing on both plans
+  for (const name of ['planA', 'planB']) {
+    const p = `/tmp/alteria-d7-audit/${name}-result.json`;
+    if (!fs.existsSync(p)) continue;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const model = convertAiAnalysisToBuilding(raw.rawAnalysis || raw.analysis || raw, `d9-test-${name}`);
+    const report = validateArchitecture(model);
+    const errors = report.issues.filter((i) => i.severity === 'error');
+    assert.equal(errors.length, 0, `${name} D.9 auto-furnish must have 0 validation errors, got: ${errors.map((e) => e.message).join('; ')}`);
+    const f = model.floors[0];
+    const hasRoomAsset = (roomName: string, prefix: string) =>
+      f.furniture.some((it) => f.rooms.find((r) => r.id === it.roomId)?.name === roomName && it.assetId.startsWith(prefix));
+    if (name === 'planA') {
+      assert.ok(hasRoomAsset('Living Room', 'asset-tv-unit'), 'Plan A Living Room needs TV unit');
+      assert.ok(hasRoomAsset('Living Room', 'asset-sofa-'), 'Plan A Living Room needs sofa');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-kitchen-counter'), 'Plan A Kitchen needs counter');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-kitchen-stove'), 'Plan A Kitchen needs stove');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-fridge'), 'Plan A Kitchen needs fridge');
+      assert.ok(hasRoomAsset('Bathroom', 'asset-toilet'), 'Plan A Bathroom needs toilet');
+      assert.ok(hasRoomAsset('Bathroom', 'asset-washbasin'), 'Plan A Bathroom needs vanity');
+    } else {
+      assert.ok(hasRoomAsset('Living Hall', 'asset-tv-unit'), 'Plan B Living Hall needs TV unit');
+      assert.ok(hasRoomAsset('Living Hall', 'asset-sofa-'), 'Plan B Living Hall needs sofa');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-kitchen-counter'), 'Plan B Kitchen needs counter');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-kitchen-stove'), 'Plan B Kitchen needs stove');
+      assert.ok(hasRoomAsset('Kitchen', 'asset-fridge'), 'Plan B Kitchen needs fridge');
+      assert.ok(hasRoomAsset('Bathroom 1', 'asset-shower'), 'Plan B Bathroom 1 needs shower');
+      assert.ok(hasRoomAsset('Bathroom 2', 'asset-shower'), 'Plan B Bathroom 2 needs shower');
+    }
+  }
+});
+
+// ============================================================
+// PHASE D.10 — KITCHEN OVERHEAD, PLASTER CLEARANCE & GEOMETRY
+// ============================================================
+
+const D10_WALL = (w: Pick<Wall, 'id' | 'floorId' | 'start' | 'end' | 'thickness' | 'height' | 'isExternal' | 'source'>): Wall => ({
+  ...w,
+  materialId: 'mat-wall',
+  openingIds: [],
+  confidence: 0.95,
+});
+
+const D10_OP = (op: Pick<Opening, 'id' | 'floorId' | 'wallId' | 'type' | 'width' | 'height' | 'sillHeight' | 'offsetAlongWall' | 'source'>): Opening => ({
+  ...op,
+  direction: 'inward_right',
+  confidence: 0.95,
+});
+
+const D10_ROOM = (r: Pick<Room, 'id' | 'floorId' | 'name' | 'type' | 'boundary'>): Room => ({
+  ...r,
+  area: Math.abs(signedPolygonArea(r.boundary)),
+  height: 3.0,
+  connectedRooms: [],
+  floorMaterialId: 'mat-tile',
+  wallMaterialId: 'mat-wall',
+  confidence: 0.95,
+  source: 'detected',
+});
+
+const D10_COL = (c: Pick<Column, 'id' | 'floorId' | 'position' | 'width' | 'depth' | 'height' | 'source'>): Column => ({
+  ...c,
+  materialId: 'mat-concrete',
+  confidence: 0.85,
+});
+
+const D10_FLOOR = (f: Partial<Floor> & Pick<Floor, 'id' | 'name' | 'rooms'>): Floor => ({
+  level: 0,
+  elevation: 0,
+  height: 3.0,
+  slabThickness: 0.15,
+  walls: [],
+  openings: [],
+  columns: [],
+  staircases: [],
+  furniture: [],
+  source: 'detected',
+  ...f,
+});
+
+test('Phase D.10.1: doesKitchenCounterOverlapWindow accurately separates window vs solid walls and autoFurnish prefers solid walls or marks hideOverheadCabinets', () => {
+  const mkKitchenFloor = (hasEastWindow: boolean, hasWestWindow: boolean, hasSouthWindow: boolean, hasNorthWindow: boolean): Floor => {
+    const walls: Wall[] = [
+      D10_WALL({ id: 'w-n', floorId: 'f0', start: { x: 0, z: 0 }, end: { x: 3.6, z: 0 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      D10_WALL({ id: 'w-s', floorId: 'f0', start: { x: 0, z: 3.2 }, end: { x: 3.6, z: 3.2 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      D10_WALL({ id: 'w-w', floorId: 'f0', start: { x: 0, z: 0 }, end: { x: 0, z: 3.2 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      D10_WALL({ id: 'w-e', floorId: 'f0', start: { x: 3.6, z: 0 }, end: { x: 3.6, z: 3.2 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+    ];
+    const openings: Opening[] = [
+      D10_OP({ id: 'd-1', floorId: 'f0', wallId: 'w-n', type: 'door', width: 0.9, height: 2.1, sillHeight: 0, offsetAlongWall: 1.8, source: 'detected' }),
+    ];
+    if (hasEastWindow) {
+      openings.push(D10_OP({ id: 'win-e', floorId: 'f0', wallId: 'w-e', type: 'window', width: 1.8, height: 1.2, sillHeight: 1.0, offsetAlongWall: 1.6, source: 'detected' }));
+    }
+    if (hasWestWindow) {
+      openings.push(D10_OP({ id: 'win-w', floorId: 'f0', wallId: 'w-w', type: 'window', width: 1.8, height: 1.2, sillHeight: 1.0, offsetAlongWall: 1.6, source: 'detected' }));
+    }
+    if (hasSouthWindow) {
+      openings.push(D10_OP({ id: 'win-s', floorId: 'f0', wallId: 'w-s', type: 'window', width: 1.8, height: 1.2, sillHeight: 1.0, offsetAlongWall: 1.8, source: 'detected' }));
+    }
+    if (hasNorthWindow) {
+      openings.push(D10_OP({ id: 'win-n', floorId: 'f0', wallId: 'w-n', type: 'window', width: 0.9, height: 1.2, sillHeight: 1.0, offsetAlongWall: 0.6, source: 'detected' }));
+    }
+    const room = D10_ROOM({
+      id: 'r-kit',
+      floorId: 'f0',
+      name: 'Kitchen',
+      type: 'kitchen',
+      boundary: [
+        { x: 0, z: 0 },
+        { x: 3.6, z: 0 },
+        { x: 3.6, z: 3.2 },
+        { x: 0, z: 3.2 },
+      ],
+    });
+    return D10_FLOOR({
+      id: 'f0',
+      name: 'Ground Floor',
+      rooms: [room],
+      walls,
+      openings,
+    });
+  };
+
+  // Case 1: Only south wall has a window -> autoFurnish must pick solid west/east wall (no overlap)
+  const mixedFloor = mkKitchenFloor(false, false, true, false);
+  const mixedFurn = autoFurnishFloor(mixedFloor);
+  const mixedCounters = mixedFurn.filter((i) => i.category === 'kitchen_counter');
+  assert.equal(mixedCounters.length, 1, 'Kitchen must have exactly 1 counter (no duplicates)');
+  assert.equal(doesKitchenCounterOverlapWindow(mixedCounters[0], mixedFloor), false, 'Counter should prefer solid window-free wall');
+  assert.equal(Boolean(mixedCounters[0].hideOverheadCabinets), false, 'Solid-wall counter should retain overhead cabinets');
+
+  // Case 2: South, west, and east walls all have windows -> counter must set hideOverheadCabinets: true
+  const allWinFloor = mkKitchenFloor(true, true, true, true);
+  const allWinFurn = autoFurnishFloor(allWinFloor);
+  const winCounters = allWinFurn.filter((i) => i.category === 'kitchen_counter');
+  assert.equal(winCounters.length, 1, 'Window-heavy kitchen must still place 1 counter');
+  assert.equal(doesKitchenCounterOverlapWindow(winCounters[0], allWinFloor), true, 'Under-window counter must be detected by helper');
+  assert.equal(winCounters[0].hideOverheadCabinets, true, 'Under-window counter must set hideOverheadCabinets: true');
+
+  // Case 3: Verify helper detects a counter pushed under south window vs solid west wall
+  const counterOnSouth: FurnitureItem = {
+    ...winCounters[0],
+    position: { x: 1.8, z: 3.2 - 0.13 - 0.325 },
+    rotation: Math.PI,
+  };
+  assert.equal(doesKitchenCounterOverlapWindow(counterOnSouth, mixedFloor), true);
+  const counterOnWest: FurnitureItem = {
+    ...winCounters[0],
+    position: { x: 0.13 + 0.325, z: 1.6 },
+    rotation: Math.PI / 2,
+  };
+  assert.equal(doesKitchenCounterOverlapWindow(counterOnWest, mixedFloor), false);
+});
+
+test('Phase D.10.2: computeRoomWallInsets handles exterior, interior, and open edges and yields zero wall-slab penetrations across synthetic rooms and D.7 Plan A/B', () => {
+  const synthFloor = D10_FLOOR({
+    id: 'f-synth',
+    name: 'Test Floor',
+    rooms: [
+      D10_ROOM({
+        id: 'r-bed',
+        floorId: 'f-synth',
+        name: 'Master Bedroom',
+        type: 'bedroom',
+        boundary: [{ x: 0, z: 0 }, { x: 4.5, z: 0 }, { x: 4.5, z: 4.2 }, { x: 0, z: 4.2 }],
+      }),
+      D10_ROOM({
+        id: 'r-liv',
+        floorId: 'f-synth',
+        name: 'Living Room',
+        type: 'living',
+        boundary: [{ x: 4.5, z: 0 }, { x: 9.5, z: 0 }, { x: 9.5, z: 4.2 }, { x: 4.5, z: 4.2 }],
+      }),
+    ],
+    walls: [
+      D10_WALL({ id: 'w-ext-w', floorId: 'f-synth', start: { x: 0, z: 0 }, end: { x: 0, z: 4.2 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      D10_WALL({ id: 'w-ext-n', floorId: 'f-synth', start: { x: 0, z: 0 }, end: { x: 4.5, z: 0 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      D10_WALL({ id: 'w-int-m', floorId: 'f-synth', start: { x: 4.5, z: 0 }, end: { x: 4.5, z: 4.2 }, thickness: 0.12, height: 3, isExternal: false, source: 'detected' }),
+      // South edge intentionally wall-less to verify openFallback
+    ],
+    openings: [
+      D10_OP({ id: 'd-mid', floorId: 'f-synth', wallId: 'w-int-m', type: 'door', width: 0.9, height: 2.1, sillHeight: 0, offsetAlongWall: 3.4, source: 'detected' }),
+    ],
+  });
+
+  const bedInsets = computeRoomWallInsets(synthFloor.rooms[0], synthFloor);
+  assert.ok(Math.abs(bedInsets.west - (0.115 + PLASTER_CLEARANCE_GAP)) < 1e-6, 'Exterior west wall inset must be half thickness + plaster gap');
+  assert.ok(Math.abs(bedInsets.north - (0.115 + PLASTER_CLEARANCE_GAP)) < 1e-6, 'Exterior north wall inset must be half thickness + plaster gap');
+  assert.ok(Math.abs(bedInsets.east - (0.06 + PLASTER_CLEARANCE_GAP)) < 1e-6, 'Interior east wall inset must be half thickness + plaster gap');
+  assert.ok(Math.abs(bedInsets.south - 0.03) < 1e-6, 'Open wall-less south edge should fall back to 0.03 m');
+
+  const synthFurn = autoFurnishFloor(synthFloor);
+  const synthWallOBBs = buildWallSlabOBBs(synthFloor, 0);
+  const requiredCategories = ['bed', 'nightstand', 'wardrobe', 'sofa', 'tv_unit'];
+  for (const cat of requiredCategories) {
+    assert.ok(synthFurn.some((it) => it.category === cat), `Expected category ${cat} in synthetic floor`);
+  }
+  for (const it of synthFurn) {
+    if (it.category === 'rug') continue;
+    const obb: OBB2D = {
+      center: { x: it.position.x, z: it.position.z },
+      width: it.dimensions.width,
+      depth: it.dimensions.depth,
+      rotation: -it.rotation,
+    };
+    for (const w of synthWallOBBs) {
+      assert.equal(obbOverlapSAT(obb, w, 0.002).overlapping, false, `${it.category} (${it.id}) must not penetrate wall slab`);
+    }
+  }
+
+  // Confirmed and locked furniture preservation during repairFloorFurniture
+  const bed = synthFurn.find((i) => i.category === 'bed')!;
+  const lockedPos = { x: bed.position.x, z: bed.position.z };
+  const confirmedFloor: Floor = {
+    ...synthFloor,
+    furniture: synthFurn.map((i) => (i.id === bed.id ? { ...i, source: 'confirmed' as const } : i)),
+  };
+  const repaired = repairFloorFurniture(confirmedFloor, { lockedItemIds: [bed.id] });
+  const bedAfter = repaired.floor.furniture.find((i) => i.id === bed.id)!;
+  assert.deepEqual(bedAfter.position, lockedPos, 'Locked confirmed furniture must not be moved by repairFloorFurniture');
+
+  // Verify D.7 Plan A & Plan B have zero real wall-slab penetrations and retain kitchen counters/showers
+  for (const name of ['planA', 'planB'] as const) {
+    const p = `/tmp/alteria-d7-audit/${name}-result.json`;
+    if (!fs.existsSync(p)) continue;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const model = convertAiAnalysisToBuilding(raw.rawAnalysis || raw.analysis || raw, `d10-clearance-${name}`);
+    const floor = model.floors[0];
+    const walls = buildWallSlabOBBs(floor, 0);
+    for (const it of floor.furniture) {
+      if (it.category === 'rug') continue;
+      const obb: OBB2D = {
+        center: { x: it.position.x, z: it.position.z },
+        width: it.dimensions.width,
+        depth: it.dimensions.depth,
+        rotation: -it.rotation,
+      };
+      for (const w of walls) {
+        assert.equal(
+          obbOverlapSAT(obb, w, 0.002).overlapping,
+          false,
+          `${name}: ${it.category} (${it.id}) penetrated wall slab`,
+        );
+      }
+      if (it.category === 'kitchen_counter') {
+        const overlapsWin = doesKitchenCounterOverlapWindow(it, floor);
+        if (overlapsWin) {
+          assert.equal(it.hideOverheadCabinets, true, `${name}: under-window counter must hide overhead cabinets`);
+        }
+      }
+    }
+  }
+});
+
+test('Phase D.10.3: footprint loops, column integration, and roof-terrace gating stay exact across 7 architectural topologies', () => {
+  const mkRoom = (id: string, name: string, pts: Array<[number, number]>, type: Room['type'] = 'living'): Room =>
+    D10_ROOM({
+      id,
+      floorId: 'f0',
+      name,
+      type,
+      boundary: pts.map(([x, z]) => ({ x, z })),
+    });
+  const mkFloor = (rooms: Room[], extra?: Partial<Floor>): Floor =>
+    D10_FLOOR({
+      id: 'f0',
+      name: 'Ground',
+      rooms,
+      ...extra,
+    });
+
+  // 1. Rectangular
+  const rectLoops = computeFloorFootprintLoops(mkFloor([mkRoom('r1', 'Hall', [[0, 0], [6, 0], [6, 4], [0, 4]])]));
+  assert.equal(rectLoops.outers.length, 1);
+  assert.equal(rectLoops.holes.length, 0);
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(rectLoops.outers[0])) - 24) < 0.05);
+
+  // 2. L-shaped
+  const lLoops = computeFloorFootprintLoops(
+    mkFloor([
+      mkRoom('r1', 'Main', [[0, 0], [6, 0], [6, 4], [0, 4]]),
+      mkRoom('r2', 'Wing', [[0, 4], [3, 4], [3, 7], [0, 7]]),
+    ]),
+  );
+  assert.equal(lLoops.outers.length, 1);
+  assert.ok(lLoops.outers[0].length >= 6, 'L-shape must preserve 6+ corners');
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(lLoops.outers[0])) - 33) < 0.05);
+
+  // 3. Stepped footprint
+  const stepLoops = computeFloorFootprintLoops(
+    mkFloor([
+      mkRoom('r1', 'A', [[0, 0], [4, 0], [4, 3], [0, 3]]),
+      mkRoom('r2', 'B', [[2, 3], [6, 3], [6, 6], [2, 6]]),
+      mkRoom('r3', 'C', [[4, 6], [8, 6], [8, 9], [4, 9]]),
+    ]),
+  );
+  assert.equal(stepLoops.outers.length, 1);
+  assert.ok(stepLoops.outers[0].length >= 10, 'Stepped footprint must preserve all notches');
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(stepLoops.outers[0])) - 36) < 0.05);
+
+  // 4. Concave U-shaped
+  const uLoops = computeFloorFootprintLoops(
+    mkFloor([
+      mkRoom('r1', 'Base', [[0, 0], [9, 0], [9, 3], [0, 3]]),
+      mkRoom('r2', 'LeftArm', [[0, 3], [3, 3], [3, 7], [0, 7]]),
+      mkRoom('r3', 'RightArm', [[6, 3], [9, 3], [9, 7], [6, 7]]),
+    ]),
+  );
+  assert.equal(uLoops.outers.length, 1);
+  assert.ok(uLoops.outers[0].length >= 8, 'U-shape must preserve courtyard notch');
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(uLoops.outers[0])) - 51) < 0.05);
+
+  // 5. Courtyard building (ring with hole)
+  const courtLoops = computeFloorFootprintLoops(
+    mkFloor([
+      mkRoom('r1', 'North', [[0, 0], [9, 0], [9, 3], [0, 3]]),
+      mkRoom('r2', 'South', [[0, 6], [9, 6], [9, 9], [0, 9]]),
+      mkRoom('r3', 'West', [[0, 3], [3, 3], [3, 6], [0, 6]]),
+      mkRoom('r4', 'East', [[6, 3], [9, 3], [9, 6], [6, 6]]),
+    ]),
+  );
+  assert.equal(courtLoops.outers.length, 1);
+  assert.equal(courtLoops.holes.length, 1, 'Courtyard building must emit an inner courtyard hole');
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(courtLoops.outers[0])) - 81) < 0.05);
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(courtLoops.holes[0])) - 9) < 0.05);
+
+  // 6. Multiple projecting sections (cross / cruciform)
+  const crossLoops = computeFloorFootprintLoops(
+    mkFloor([
+      mkRoom('r1', 'Center', [[3, 3], [6, 3], [6, 6], [3, 6]]),
+      mkRoom('r2', 'N', [[3, 0], [6, 0], [6, 3], [3, 3]]),
+      mkRoom('r3', 'S', [[3, 6], [6, 6], [6, 9], [3, 9]]),
+      mkRoom('r4', 'W', [[0, 3], [3, 3], [3, 6], [0, 6]]),
+      mkRoom('r5', 'E', [[6, 3], [9, 3], [9, 6], [6, 6]]),
+    ]),
+  );
+  assert.equal(crossLoops.outers.length, 1);
+  assert.ok(crossLoops.outers[0].length >= 12, 'Cruciform must preserve all 4 projecting bays');
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(crossLoops.outers[0])) - 45) < 0.05);
+
+  // 7. Multiple rooms with shared boundaries: no floating roof-terrace deck, no duplicate interior columns
+  const sharedFloor = mkFloor(
+    [
+      mkRoom('r1', 'Living', [[0, 0], [4, 0], [4, 4], [0, 4]]),
+      mkRoom('r2', 'Kitchen', [[4, 0], [8, 0], [8, 4], [4, 4]], 'kitchen'),
+    ],
+    {
+      walls: [
+        D10_WALL({ id: 'w-shared', floorId: 'f0', start: { x: 4, z: 0 }, end: { x: 4, z: 4 }, thickness: 0.14, height: 3, isExternal: false, source: 'detected' }),
+        D10_WALL({ id: 'w-cross', floorId: 'f0', start: { x: 0, z: 2 }, end: { x: 8, z: 2 }, thickness: 0.14, height: 3, isExternal: false, source: 'detected' }),
+        D10_WALL({ id: 'w-north', floorId: 'f0', start: { x: 0, z: 0 }, end: { x: 8, z: 0 }, thickness: 0.23, height: 3, isExternal: true, source: 'detected' }),
+      ],
+      openings: [
+        D10_OP({ id: 'd-shared', floorId: 'f0', wallId: 'w-shared', type: 'door', width: 0.9, height: 2.1, sillHeight: 0, offsetAlongWall: 3.1, source: 'detected' }),
+      ],
+      columns: [
+        D10_COL({ id: 'c-int-junc', floorId: 'f0', position: { x: 4, z: 2 }, width: 0.3, depth: 0.3, height: 3, source: 'inferred' }),
+        D10_COL({ id: 'c-int-single', floorId: 'f0', position: { x: 4, z: 1 }, width: 0.3, depth: 0.3, height: 3, source: 'inferred' }),
+        D10_COL({ id: 'c-ext', floorId: 'f0', position: { x: 4, z: 0 }, width: 0.3, depth: 0.3, height: 3, source: 'inferred' }),
+      ],
+    },
+  );
+  const sharedLoops = computeFloorFootprintLoops(sharedFloor);
+  assert.equal(sharedLoops.outers.length, 1);
+  assert.ok(Math.abs(Math.abs(signedPolygonArea(sharedLoops.outers[0])) - 32) < 0.05);
+  assert.equal(resolveColumnRenderSpec(sharedFloor.columns[0], sharedFloor).render, false, 'Inferred interior column at 2-wall junction should be suppressed');
+  assert.equal(resolveColumnRenderSpec(sharedFloor.columns[1], sharedFloor).width, 0.14, 'Inferred interior column on 1 wall should clamp flush to wall thickness');
+  assert.equal(resolveColumnRenderSpec(sharedFloor.columns[2], sharedFloor).useFacadeMaterial, true, 'Inferred exterior corner column should flush-tint as pilaster');
+  assert.equal(shouldRenderRoofTerraceDeck({ floors: [sharedFloor] } as CanonicalBuilding), false, 'Single-floor building with no terrace must not render floating deck');
+});
+
 
 

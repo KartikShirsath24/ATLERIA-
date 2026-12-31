@@ -15,8 +15,30 @@ import {
   SceneVerificationReport,
 } from '../types/architecture';
 import { computeBuildingChecksum, fovToFocalLengthMm, normalizeQualityTier } from '../utils/sceneRevision';
-import { buildCanonicalBuildingScene, BuiltBuildingResult, disposeBuildingGroup } from './buildingBuilder';
+import {
+  buildCanonicalBuildingScene,
+  BuiltBuildingResult,
+  disposeBuildingGroup,
+  resolvePrimaryEntranceInfo,
+} from './buildingBuilder';
 import { verifyBuiltScene } from './sceneVerifier';
+
+/**
+ * Computes a three-quarter exterior camera direction facing the building's primary entrance
+ * so hero views showcase the entrance, driveway, and gate instead of defaulting to a blank wall.
+ */
+export function computeHeroCameraDirection(building: CanonicalBuilding | null): { x: number; y: number; z: number } {
+  if (!building) return { x: 0.68, y: 0.44, z: 0.88 };
+  const ent = resolvePrimaryEntranceInfo(building);
+  if (!ent.foundExplicit) return { x: 0.68, y: 0.44, z: 0.88 };
+  // Rotate entrance outward normal ~32° laterally for architectural 3/4 depth
+  const theta = 0.56;
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const hx = ent.dirX * cosT - ent.dirZ * sinT;
+  const hz = ent.dirX * sinT + ent.dirZ * cosT;
+  return { x: hx, y: 0.46, z: hz };
+}
 
 export type CameraMode = 'orbit' | 'aerial' | 'first_person' | 'third_person' | 'free';
 
@@ -759,6 +781,31 @@ export class AlteriaViewport {
         if (options.cutaway) needsShadowRefresh = true;
       }
 
+      // Sync solid architectural section caps with active cutaway plane.
+      // Only segments whose vertical span [bottomY, topY] strictly straddles localCutY show a cap,
+      // keeping doorways, archways, and windows physically open with zero cap clutter.
+      result.floorGroups.forEach((fg) => {
+        const localCutY = cutY - fg.position.y;
+        fg.traverse((obj) => {
+          if (obj.userData?.kind === 'overhead_cabinets') {
+            const showOverhead = !options.cutaway;
+            if (obj.visible !== showOverhead) obj.visible = showOverhead;
+            return;
+          }
+          if (obj.userData?.kind !== 'cutaway_cap') return;
+          const bY = Number(obj.userData.bottomY ?? 0);
+          const tY = Number(obj.userData.topY ?? 0);
+          const shouldShow =
+            options.cutaway && fg.visible && localCutY > bY + 0.03 && localCutY < tY - 0.03;
+          if (obj.visible !== shouldShow) {
+            obj.visible = shouldShow;
+          }
+          if (shouldShow) {
+            obj.position.y = localCutY - 0.0018;
+          }
+        });
+      });
+
       if (needsShadowRefresh) {
         this.renderer.shadowMap.needsUpdate = true;
       }
@@ -832,9 +879,10 @@ export class AlteriaViewport {
     const halfZ = sz * 0.5 + 1.1;
     const target = new THREE.Vector3(c.x, c.y, c.z);
 
+    const heroDirRaw = computeHeroCameraDirection(this.lastVerifiedBuilding);
     if (preset === 'orbit' || preset === 'hero') {
       this.cameraMode = 'orbit';
-      const dir = new THREE.Vector3(0.68, 0.44, 0.88).normalize();
+      const dir = new THREE.Vector3(heroDirRaw.x, heroDirRaw.y, heroDirRaw.z).normalize();
       const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.18);
       this.controls.maxDistance = Math.max(68, dist * 2.4);
       this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
@@ -852,21 +900,21 @@ export class AlteriaViewport {
       );
     } else if (preset === 'third_person') {
       this.cameraMode = 'third_person';
-      const dir = new THREE.Vector3(-0.62, 0.34, 0.78).normalize();
+      const dir = new THREE.Vector3(-heroDirRaw.x, 0.34, heroDirRaw.z).normalize();
       const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.12);
       this.setCameraTarget(target.clone().addScaledVector(dir, dist), new THREE.Vector3(c.x, 1.5, c.z));
     } else if (preset === 'free') {
       this.cameraMode = 'free';
-      const dir = new THREE.Vector3(0.58, 0.42, 0.72).normalize();
+      const dir = new THREE.Vector3(heroDirRaw.x * 0.9, 0.42, heroDirRaw.z * 0.9).normalize();
       const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.15);
       this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     } else if (preset === 'rear') {
-      const dir = new THREE.Vector3(-0.66, 0.42, -0.88).normalize();
+      const dir = new THREE.Vector3(-heroDirRaw.x, 0.44, -heroDirRaw.z).normalize();
       const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.18);
       this.controls.maxDistance = Math.max(68, dist * 2.4);
       this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);
     } else if (preset === 'side') {
-      const dir = new THREE.Vector3(0.95, 0.28, 0.08).normalize();
+      const dir = new THREE.Vector3(-heroDirRaw.z, 0.28, heroDirRaw.x).normalize();
       const dist = this.computeFitDistance(dir, halfX, halfY, halfZ, 1.2);
       this.controls.maxDistance = Math.max(68, dist * 2.4);
       this.setCameraTarget(target.clone().addScaledVector(dir, dist), target);

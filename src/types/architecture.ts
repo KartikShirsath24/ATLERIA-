@@ -244,6 +244,7 @@ export interface FurnitureItem {
   accentColor?: string;
   customGlbUrl?: string;
   customGlbName?: string;
+  hideOverheadCabinets?: boolean;
   source: ProvenanceSource;
 }
 
